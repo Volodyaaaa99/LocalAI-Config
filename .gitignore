@@ -1,0 +1,17 @@
+# 机密与体积大的东西，一律不进仓库
+config.yaml
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite-wal
+*.log
+*.wav
+*.mp3
+*.onnx
+*.tar.bz2
+venv/
+__pycache__/
+*.pyc
+.env
+*key*.txt

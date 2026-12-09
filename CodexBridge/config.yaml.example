@@ -1,0 +1,39 @@
+# Codex <-> DeepSeek bridge (LiteLLM)
+# Codex speaks /v1/responses ; DeepSeek speaks /v1/chat/completions.
+# LiteLLM translates between them using your own DeepSeek API key.
+# NOTE: keep this file pure ASCII. Python on Windows reads it with GBK
+# and non-ASCII characters make YAML loading crash.
+#
+# Start: C:\AI\Tools\CodexBridge\venv\Scripts\litellm.exe --config C:\AI\Tools\CodexBridge\config.yaml --port 8899 --host 127.0.0.1
+
+model_list:
+  - model_name: deepseek-flash
+    litellm_params:
+      model: openai/deepseek-flash
+      api_base: https://api.deepseek.com/v1
+      api_key: YOUR_DEEPSEEK_KEY_HERE
+      drop_params: true
+
+  - model_name: deepseek-v4-pro
+    litellm_params:
+      model: openai/deepseek-v4-pro
+      api_base: https://api.deepseek.com/v1
+      api_key: YOUR_DEEPSEEK_KEY_HERE
+      drop_params: true
+
+  # Wildcard: the Codex desktop app keeps asking for its own model ids
+  # (e.g. gpt-6.2-sol). Route every unknown name to deepseek-flash so the
+  # app never fails with "Invalid model name".
+  - model_name: "*"
+    litellm_params:
+      model: openai/deepseek-flash
+      api_base: https://api.deepseek.com/v1
+      api_key: YOUR_DEEPSEEK_KEY_HERE
+      drop_params: true
+
+litellm_settings:
+  drop_params: true
+  telemetry: false
+
+general_settings:
+  master_key: sk-codex-local-bridge

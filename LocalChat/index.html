@@ -1,0 +1,496 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>本地 AI 助手</title>
+<style>
+  :root{
+    --bg:#f6f7f9; --panel:#ffffff; --line:#e3e6ea; --text:#1c2024;
+    --muted:#6b7280; --accent:#2563eb; --accent2:#1d4ed8;
+    --user:#eef2ff; --bot:#ffffff; --code:#f3f4f6;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{
+    background:var(--bg); color:var(--text);
+    font-family:"Segoe UI","Microsoft YaHei","PingFang SC",system-ui,sans-serif;
+    font-size:16px; line-height:1.65;
+    display:flex; flex-direction:column;
+    overflow-x:hidden;
+  }
+  header{
+    background:var(--panel); border-bottom:1px solid var(--line);
+    padding:10px 16px; display:flex; gap:10px; align-items:center; flex-wrap:wrap;
+  }
+  header .title{font-weight:600;font-size:15px;margin-right:4px}
+  select,button,textarea,input{font-family:inherit;font-size:14px}
+  select{
+    padding:7px 10px;border:1px solid var(--line);border-radius:8px;
+    background:#fff;color:var(--text);max-width:280px;
+  }
+  button{
+    padding:7px 14px;border:1px solid var(--line);border-radius:8px;
+    background:#fff;color:var(--text);cursor:pointer;transition:.15s;
+  }
+  button:hover{background:#f0f2f5}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  button.primary:hover{background:var(--accent2)}
+  button.danger{color:#b91c1c;border-color:#fecaca;background:#fef2f2}
+  label.toggle{display:flex;align-items:center;gap:6px;font-size:14px;color:var(--muted);cursor:pointer;user-select:none}
+  .spacer{flex:1}
+  #status{font-size:13px;color:var(--muted)}
+
+  #chat{flex:1;overflow-y:auto;padding:20px 16px 8px}
+  .wrap{max-width:860px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
+  .msg{display:flex;gap:12px;align-items:flex-start}
+  .msg .who{
+    flex:0 0 34px;height:34px;border-radius:9px;display:flex;align-items:center;
+    justify-content:center;font-size:13px;font-weight:600;color:#fff;
+  }
+  .msg.user .who{background:#64748b}
+  .msg.bot .who{background:var(--accent)}
+  .bubble{
+    background:var(--bot);border:1px solid var(--line);border-radius:12px;
+    padding:12px 15px;white-space:pre-wrap;word-break:break-word;
+    max-width:calc(100% - 46px);min-width:60px;
+  }
+  .msg.user .bubble{background:var(--user)}
+  .bubble code{background:var(--code);padding:1px 5px;border-radius:4px;font-size:14px}
+  .bubble pre{background:var(--code);padding:10px;border-radius:8px;overflow-x:auto;white-space:pre-wrap}
+  .meta{font-size:12px;color:var(--muted);margin-top:6px;display:flex;gap:10px;align-items:center}
+  .meta button{padding:2px 8px;font-size:12px;border-radius:6px}
+  .cursor{display:inline-block;width:8px;height:17px;background:var(--accent);vertical-align:-3px;animation:blink 1s steps(1) infinite}
+  @keyframes blink{50%{opacity:0}}
+  .empty{color:var(--muted);text-align:center;padding:60px 20px;font-size:15px;line-height:2}
+
+  footer{
+    background:var(--panel);border-top:1px solid var(--line);padding:12px 16px 14px;
+  }
+  .chips{max-width:860px;margin:0 auto 8px;display:flex;gap:8px;flex-wrap:wrap}
+  .chips button{padding:5px 11px;font-size:13px;border-radius:999px;color:#374151;background:#fff}
+  .chips button:hover{background:#eef2ff;border-color:#c7d2fe;color:#1d4ed8}
+  .composer{max-width:860px;margin:0 auto;display:flex;gap:10px;align-items:flex-end}  #input{
+    flex:1;resize:none;min-height:48px;max-height:180px;padding:12px 14px;
+    border:1px solid var(--line);border-radius:12px;outline:none;line-height:1.5;
+  }
+  #input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(37,99,235,.08)}
+  .hint{max-width:860px;margin:6px auto 0;font-size:12px;color:var(--muted)}
+  .err{color:#b91c1c}
+
+  /* ---------- 悬浮窗模式（?widget=1） ---------- */
+  .winbar{display:none}
+  .tools{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  body.widget{font-size:15px}
+  body.widget header{padding:0;border-bottom:1px solid var(--line);gap:0;flex-direction:column;align-items:stretch}
+  body.widget .winbar{
+    display:flex;align-items:center;gap:6px;padding:7px 10px;
+    background:var(--panel);border-bottom:1px solid var(--line);
+  }
+  body.widget .winbar .logo{font-weight:600;font-size:13px;color:#374151;letter-spacing:.3px;cursor:default}
+  body.widget .winbar .grow{flex:1;height:22px}
+  body.widget .winbar button{
+    padding:0 7px;font-size:13px;line-height:20px;border-radius:6px;background:transparent;border-color:transparent;color:#6b7280;
+  }
+  body.widget .winbar button:hover{background:#eef2ff;color:#1d4ed8}
+  body.widget .tools{padding:7px 10px 8px;gap:6px;min-width:0;flex-wrap:wrap}
+  body.widget header .title{display:none}
+  body.widget select{flex:1 1 100%;width:100%;max-width:none;min-width:0;font-size:12px;padding:4px 6px;border-radius:6px}
+  body.widget .spacer{display:none}
+  body.widget #status{display:none}
+  body.widget label.toggle{font-size:12px;gap:4px;flex:0 0 auto}
+  body.widget #clearBtn{flex:0 0 auto;margin-left:auto;font-size:12px;padding:4px 9px;border-radius:6px}
+  body.widget #chat{padding:12px 10px 4px}
+  body.widget .wrap{gap:10px;max-width:100%}
+  body.widget .msg{gap:8px}
+  body.widget .msg .who{flex:0 0 26px;height:26px;font-size:11px;border-radius:7px}
+  body.widget .bubble{padding:9px 11px;font-size:14px;border-radius:10px;max-width:calc(100% - 34px);line-height:1.6}
+  body.widget footer{padding:8px 10px 10px}
+  body.widget .chips{gap:6px;margin-bottom:6px;max-width:100%}
+  body.widget .chips button{font-size:12px;padding:3px 9px}
+  body.widget .composer{gap:6px;max-width:100%}
+  body.widget #input{min-height:40px;max-height:120px;padding:9px 11px;font-size:14px;min-width:0}
+  body.widget #sendBtn,body.widget #stopBtn{flex:0 0 auto;padding:8px 12px}
+  body.widget .hint{font-size:11px;max-width:100%}
+  body.widget .empty{padding:26px 10px;font-size:13px;line-height:1.9}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="winbar pywebview-drag-region">
+    <span class="logo">本地 AI 助手</span>
+    <span class="grow"></span>
+    <button id="pinBtn" title="置顶（点一下取消）">📌</button>
+    <button id="hideBtn" title="收起窗口（Ctrl+Alt+空格 可再呼出）">—</button>
+  </div>
+  <div class="tools">
+    <span class="title">本地 AI 助手</span>
+    <select id="model" title="选择模型"></select>
+    <label class="toggle" title="qwen3 系列先思考再回答，更准但明显更慢">
+      <input type="checkbox" id="think"> 思考模式
+    </label>
+    <label class="toggle" title="限制上下文长度，省内存、更快">
+      <input type="checkbox" id="fast" checked> 快速
+    </label>
+    <span class="spacer"></span>
+    <span id="status">正在连接…</span>
+    <button id="clearBtn" title="清空当前对话">新对话</button>
+  </div>
+</header>
+
+<main id="chat">
+  <div class="wrap" id="list"></div>
+  <div class="empty" id="empty">
+    在这里直接提问，回答完全由你电脑上的模型生成，不联网。<br>
+    <span style="font-size:13px">Enter 发送，Shift+Enter 换行</span>
+  </div>
+</main>
+
+<footer>
+  <div class="chips" id="chips">
+    <button data-tpl="用通俗的话解释这个概念，并举一个生活中的例子：">讲清概念</button>
+    <button data-tpl="根据下面的内容出 5 道练习题（答案统一放在最后）：">出题练习</button>
+    <button data-tpl="下面是我的答案，请指出错误和遗漏，并给出改进建议：">检查答案</button>
+    <button data-tpl="把下面的内容总结成 5 条要点，每条不超过 20 字：">总结要点</button>
+    <button data-tpl="把下面这段翻译成通顺的现代汉语，保留原意：">翻译成白话</button>
+  </div>
+  <div class="composer">
+    <textarea id="input" rows="1" placeholder="输入你的问题…"></textarea>
+    <button class="primary" id="sendBtn">发送</button>
+    <button class="danger" id="stopBtn" style="display:none">停止</button>
+  </div>
+  <div class="hint" id="hint"></div>
+</footer>
+
+<script>
+"use strict";
+
+const $ = id => document.getElementById(id);
+const elList = $("list"), elChat = $("chat"), elEmpty = $("empty");
+const elInput = $("input"), elSend = $("sendBtn"), elStop = $("stopBtn");
+const elModel = $("model"), elThink = $("think"), elFast = $("fast");
+const elStatus = $("status"), elHint = $("hint");
+
+const STORE_KEY = "localchat.v1";
+
+// 系统提示：显著减少小模型“自言自语、自我纠错、把思考过程写进答案”的毛病
+const SYS_PROMPT = "你是中文学习助手。直接给出最终答案，不要展示思考、自我怀疑或纠错过程，不要重复题目。回答简洁准确，需要时分点。";
+
+let history = [];          // [{role,content}]
+let busy = false;
+let controller = null;
+let loadedModels = [];
+
+/* ---------- 持久化 ---------- */
+function save(){
+  try{
+    localStorage.setItem(STORE_KEY, JSON.stringify({
+      model: elModel.value,
+      think: elThink.checked,
+      fast: elFast.checked,
+      history: history.slice(-40)
+    }));
+  }catch(e){}
+}
+function load(){
+  try{
+    const s = JSON.parse(localStorage.getItem(STORE_KEY) || "{}");
+    if(s.model) elModel.dataset.pending = s.model;
+    if(typeof s.think === "boolean") elThink.checked = s.think;
+    if(typeof s.fast === "boolean") elFast.checked = s.fast;
+    if(Array.isArray(s.history)) history = s.history;
+  }catch(e){}
+}
+
+/* ---------- 渲染 ---------- */
+function esc(t){
+  return t.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+}
+function render(text){
+  // 极简 markdown：代码块、行内代码、加粗
+  let h = esc(text);
+  h = h.replace(/```([\s\S]*?)```/g, (m,c)=> "<pre>"+c.replace(/^\n+/,"")+"</pre>");
+  h = h.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+  h = h.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+  return h;
+}
+function bubble(role, text, meta){
+  const d = document.createElement("div");
+  d.className = "msg " + (role === "user" ? "user" : "bot");
+  const who = role === "user" ? "我" : "AI";
+  d.innerHTML =
+    '<div class="who">' + who + '</div>' +
+    '<div><div class="bubble"></div><div class="meta"></div></div>';
+  d.querySelector(".bubble").innerHTML = render(text);
+  if(meta) d.querySelector(".meta").textContent = meta;
+  if(role !== "user"){
+    const btn = document.createElement("button");
+    btn.textContent = "复制";
+    btn.onclick = () => {
+      // 点击时再取内容，保证流式输出结束后复制到的是完整答案
+      const t = d.querySelector(".bubble").innerText;
+      navigator.clipboard.writeText(t).then(
+        ()=>{ btn.textContent="已复制"; setTimeout(()=>btn.textContent="复制",1200); },
+        ()=>{ btn.textContent="复制失败"; }
+      );
+    };
+    d.querySelector(".meta").appendChild(btn);
+  }
+  elList.appendChild(d);
+  scrollDown();
+  return d;
+}
+function scrollDown(){
+  elChat.scrollTop = elChat.scrollHeight;
+}
+function redraw(){
+  elList.innerHTML = "";
+  if(!history.length){ elEmpty.style.display = "block"; return; }
+  elEmpty.style.display = "none";
+  for(const m of history) bubble(m.role, m.content, "");
+}
+
+/* ---------- 模型 ---------- */
+async function fetchModels(){
+  try{
+    const r = await fetch("/api/tags");
+    const j = await r.json();
+    if(j.error) throw new Error(j.error);
+    loadedModels = (j.models || []).map(m => ({
+      name: m.name,
+      size: m.size || 0,
+      params: (m.details && m.details.parameter_size) || ""
+    }));
+    const prev = elModel.dataset.pending || elModel.value;
+    elModel.innerHTML = "";
+    for(const m of loadedModels){
+      const o = document.createElement("option");
+      o.value = m.name;
+      const gb = m.size ? (m.size / 1073741824).toFixed(1) + "GB" : "";
+      o.textContent = m.name + (m.params ? "  (" + m.params + ")" : "") + (gb ? "  " + gb : "");
+      elModel.appendChild(o);
+    }
+    if(prev && loadedModels.some(m => m.name === prev)) elModel.value = prev;
+    else {
+      // 没有历史选择时，优先选“快且答案干净”的模型
+      const prefer = [
+        "qwen3:4b-instruct-2507-q4_K_M",
+        "qwen2.5:3b",
+        "qwen3:4b",
+        "qwen3:8b"
+      ];
+      for(const p of prefer){
+        if(loadedModels.some(m => m.name === p)){ elModel.value = p; break; }
+      }
+      elModel.dataset.pending = elModel.value;
+    }
+    const q = loadedModels.find(m => m.name === elModel.value);
+    elThink.disabled = !(q && /qwen3|think/i.test(q.name));
+    if(elThink.disabled) elThink.checked = false;
+    elStatus.textContent = loadedModels.length + " 个本地模型";
+  }catch(e){
+    elStatus.innerHTML = '<span class="err">Ollama 未连接</span>';
+    elHint.innerHTML = '本机 Ollama 没有响应（127.0.0.1:11434）。请从开始菜单打开 Ollama 应用，稍等几秒后刷新本页。';
+  }
+}
+
+/* ---------- 发送 ---------- */
+function numOfPrompt(){
+  if(elFast.checked) return {num_ctx:2048, num_predict:512, num_thread:8};
+  return {num_ctx:8192, num_predict:2048, num_thread:8};
+}
+
+async function send(){
+  const text = elInput.value.trim();
+  if(!text || busy) return;
+
+  const model = elModel.value;
+  if(!model){ elHint.textContent = "没有可用模型，请先下载模型。"; return; }
+
+  elInput.value = "";
+  elInput.style.height = "auto";
+  elEmpty.style.display = "none";
+  elHint.textContent = "";
+
+  history.push({role:"user", content:text});
+  bubble("user", text, "");
+  save();
+
+  busy = true;
+  elSend.disabled = true;
+  elStop.style.display = "";
+  controller = new AbortController();
+
+  const holder = bubble("bot", "", "");
+  const bub = holder.querySelector(".bubble");
+  const meta = holder.querySelector(".meta");
+  bub.innerHTML = '<span class="cursor"></span>';
+
+  const t0 = performance.now();
+  let acc = "";
+  let stats = null;
+
+  const payload = {
+    model: model,
+    messages: [{role:"system", content: SYS_PROMPT}].concat(history.slice(-20)),
+    keep_alive: "30m",
+    options: numOfPrompt()
+  };
+  if(!elThink.disabled) payload.think = elThink.checked;
+
+  try{
+    const res = await fetch("/chat", {
+      method: "POST",
+      headers: {"Content-Type":"application/json"},
+      body: JSON.stringify(payload),
+      signal: controller.signal
+    });
+
+    const ct = res.headers.get("content-type") || "";
+    if(ct.includes("application/json")){
+      const j = await res.json();
+      throw new Error(j.error || "服务返回错误");
+    }
+
+    const reader = res.body.getReader();
+    const dec = new TextDecoder("utf-8");
+    let buf = "";
+
+    while(true){
+      const {value, done} = await reader.read();
+      if(done) break;
+      buf += dec.decode(value, {stream:true});
+      const lines = buf.split("\n");
+      buf = lines.pop();
+      for(const line of lines){
+        if(!line.trim()) continue;
+        let j;
+        try{ j = JSON.parse(line); }catch(e){ continue; }
+        if(j.error) throw new Error(j.error);
+        if(j.message && j.message.content){
+          acc += j.message.content;
+          bub.innerHTML = render(acc) + '<span class="cursor"></span>';
+          scrollDown();
+        }
+        if(j.done){
+          stats = j;
+          if(j.message && j.message.content && !acc) acc = j.message.content;
+        }
+      }
+    }
+
+    bub.innerHTML = render(acc || "（空回复）");
+    if(stats && stats.eval_count && stats.eval_duration){
+      const tps = stats.eval_count / (stats.eval_duration / 1e9);
+      const secs = (performance.now() - t0) / 1000;
+      meta.textContent = tps.toFixed(2) + " tok/s · " + secs.toFixed(1) + "s · 输出 " + stats.eval_count + " tokens";
+    }else{
+      meta.textContent = ((performance.now() - t0) / 1000).toFixed(1) + "s";
+    }
+    history.push({role:"assistant", content:acc});
+    save();
+
+  }catch(e){
+    if(e.name === "AbortError"){
+      bub.innerHTML = render(acc || "（已停止）");
+      if(acc) history.push({role:"assistant", content:acc});
+      save();
+      meta.textContent = "已停止";
+    }else{
+      let msg = e.message || String(e);
+      if(/Failed to fetch|NetworkError|Load failed|fetch failed/i.test(msg)){
+        msg = "连不上本地服务——那个黑色窗口大概被关掉了。请双击桌面「本地AI助手」重新启动，然后按 F5 刷新本页。";
+      }
+      bub.innerHTML = '<span class="err">' + esc(msg) + '</span>';
+      meta.textContent = "";
+      history.pop();          // 失败时撤回这条提问，方便改完重发
+      save();
+    }
+  }finally{
+    busy = false;
+    elSend.disabled = false;
+    elStop.style.display = "none";
+    controller = null;
+  }
+}
+
+/* ---------- 事件 ---------- */
+elSend.onclick = send;
+elStop.onclick = () => { if(controller) controller.abort(); };
+
+elInput.addEventListener("keydown", e => {
+  if(e.key === "Enter" && !e.shiftKey){ e.preventDefault(); send(); }
+});
+elInput.addEventListener("input", () => {
+  elInput.style.height = "auto";
+  elInput.style.height = Math.min(elInput.scrollHeight, 180) + "px";
+});
+
+$("clearBtn").onclick = () => {
+  if(busy) return;
+  history = [];
+  save();
+  redraw();
+  elHint.textContent = "";
+};
+
+$("chips").addEventListener("click", e => {
+  const b = e.target.closest("button[data-tpl]");
+  if(!b) return;
+  elInput.value = b.dataset.tpl;
+  elInput.focus();
+  elInput.style.height = "auto";
+  elInput.style.height = Math.min(elInput.scrollHeight, 180) + "px";
+  elInput.setSelectionRange(elInput.value.length, elInput.value.length);
+});
+
+elModel.onchange = () => {
+  const q = loadedModels.find(m => m.name === elModel.value);
+  elThink.disabled = !(q && /qwen3|think/i.test(q.name));
+  if(elThink.disabled) elThink.checked = false;
+  save();
+};
+elThink.onchange = save;
+elFast.onchange = save;
+
+/* ---------- 悬浮窗模式 ---------- */
+const WIDGET = new URLSearchParams(location.search).get("widget") === "1";
+if(WIDGET) document.body.classList.add("widget");
+
+function pyApi(name, ...args){
+  try{
+    if(window.pywebview && window.pywebview.api && typeof window.pywebview.api[name] === "function"){
+      return window.pywebview.api[name](...args);
+    }
+  }catch(e){}
+  return Promise.resolve(null);
+}
+
+$("hideBtn").onclick = () => pyApi("hide");
+$("pinBtn").onclick = async () => {
+  const on = await pyApi("toggle_top");
+  $("pinBtn").style.opacity = (on === false) ? ".4" : "1";
+  $("pinBtn").title = (on === false) ? "已取消置顶，点一下恢复" : "置顶（点一下取消）";
+};
+document.addEventListener("keydown", e => {
+  if(e.key === "Escape" && WIDGET) pyApi("hide");
+});
+
+// 悬浮窗：左上角标题（可在 ?widget=1&measure=1 时显示布局尺寸，便于排查）
+if(WIDGET && new URLSearchParams(location.search).has("measure")){
+  setTimeout(() => {
+    const de = document.documentElement, b = document.body;
+    document.querySelector(".winbar .logo").textContent =
+      "视口" + window.innerWidth + "×" + window.innerHeight + " 页宽" + de.scrollWidth +
+      " 体" + b.scrollWidth + " 头" + document.querySelector("header").scrollWidth;
+  }, 900);
+}
+
+/* ---------- 启动 ---------- */
+load();
+fetchModels();
+redraw();
+</script>
+</body>
+</html>
