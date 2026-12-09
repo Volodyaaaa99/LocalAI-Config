@@ -142,7 +142,7 @@
 <main id="chat">
   <div class="wrap" id="list"></div>
   <div class="empty" id="empty">
-    在这里直接提问，回答完全由你电脑上的模型生成，不联网。<br>
+    <span id="emptyMain">在这里直接提问，回答完全由你电脑上的模型生成，不联网。</span><br>
     <span style="font-size:13px">Enter 发送，Shift+Enter 换行</span>
   </div>
 </main>
@@ -262,23 +262,32 @@ async function fetchModels(){
       size: m.size || 0,
       params: (m.details && m.details.parameter_size) || ""
     }));
+    // 云端模型排在最前面，方便随手选
+    loadedModels.sort((a, b) => {
+      const ac = a.name.indexOf("cloud:") === 0 ? 0 : 1;
+      const bc = b.name.indexOf("cloud:") === 0 ? 0 : 1;
+      return ac - bc;
+    });
     const prev = elModel.dataset.pending || elModel.value;
     elModel.innerHTML = "";
     for(const m of loadedModels){
       const o = document.createElement("option");
       o.value = m.name;
       const gb = m.size ? (m.size / 1073741824).toFixed(1) + "GB" : "";
-      o.textContent = m.name + (m.params ? "  (" + m.params + ")" : "") + (gb ? "  " + gb : "");
+      const isCloud = m.name.indexOf("cloud:") === 0;
+      const label = isCloud ? "☁️ " + m.name.replace("cloud:", "") : m.name;
+      o.textContent = label + (m.params ? "  (" + m.params + ")" : "") + (gb ? "  " + gb : "");
+      if(isCloud) o.style.fontWeight = "600";
       elModel.appendChild(o);
     }
     if(prev && loadedModels.some(m => m.name === prev)) elModel.value = prev;
     else {
-      // 没有历史选择时，优先选“快且答案干净”的模型
+      // 没有历史选择时，优先云端（秒回），其次本地快模型
       const prefer = [
+        "cloud:deepseek-flash",
+        "cloud:deepseek-v4-pro",
         "qwen3:4b-instruct-2507-q4_K_M",
-        "qwen2.5:3b",
-        "qwen3:4b",
-        "qwen3:8b"
+        "qwen2.5:3b"
       ];
       for(const p of prefer){
         if(loadedModels.some(m => m.name === p)){ elModel.value = p; break; }
@@ -286,9 +295,19 @@ async function fetchModels(){
       elModel.dataset.pending = elModel.value;
     }
     const q = loadedModels.find(m => m.name === elModel.value);
-    elThink.disabled = !(q && /qwen3|think/i.test(q.name));
+    const isCloudNow = !!(q && q.name.indexOf("cloud:") === 0);
+    elThink.disabled = isCloudNow || !(q && /qwen3|think/i.test(q.name));
     if(elThink.disabled) elThink.checked = false;
-    elStatus.textContent = loadedModels.length + " 个本地模型";
+    const localCount = loadedModels.filter(m => m.name.indexOf("cloud:") !== 0).length;
+    const cloudCount = loadedModels.length - localCount;
+    elStatus.textContent = localCount + " 个本地" + (cloudCount ? " + " + cloudCount + " 个云端" : "");
+    // 空对话提示随所选通道变化，别在云端模式下说“不联网”
+    const emptyMain = $("emptyMain");
+    if(emptyMain){
+      emptyMain.textContent = isCloudNow
+        ? "云端模式：回答由 DeepSeek 生成，需要联网。"
+        : "在这里直接提问，回答完全由你电脑上的模型生成，不联网。";
+    }
   }catch(e){
     elStatus.innerHTML = '<span class="err">Ollama 未连接</span>';
     elHint.innerHTML = '本机 Ollama 没有响应（127.0.0.1:11434）。请从开始菜单打开 Ollama 应用，稍等几秒后刷新本页。';
@@ -447,8 +466,15 @@ $("chips").addEventListener("click", e => {
 
 elModel.onchange = () => {
   const q = loadedModels.find(m => m.name === elModel.value);
-  elThink.disabled = !(q && /qwen3|think/i.test(q.name));
+  const isCloud = !!(q && q.name.indexOf("cloud:") === 0);
+  elThink.disabled = isCloud || !(q && /qwen3|think/i.test(q.name));
   if(elThink.disabled) elThink.checked = false;
+  const emptyMain = $("emptyMain");
+  if(emptyMain){
+    emptyMain.textContent = isCloud
+      ? "云端模式：回答由 DeepSeek 生成，需要联网。"
+      : "在这里直接提问，回答完全由你电脑上的模型生成，不联网。";
+  }
   save();
 };
 elThink.onchange = save;

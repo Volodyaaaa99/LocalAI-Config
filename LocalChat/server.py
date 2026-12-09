@@ -1,21 +1,24 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-本地 AI 聊天服务（完全离线，只连本机 Ollama）
+本地 AI 聊天服务（本地 Ollama + 云端 DeepSeek 双通道）
 
 作用：
-  1. 在 http://127.0.0.1:7860 提供一个网页聊天界面
-  2. 把网页里的对话转发给本机 Ollama（127.0.0.1:11434）
-  3. 支持流式输出（一个字一个字往外蹦，不用等整段生成完）
+  1. 在 http://127.0.0.1:7860 提供网页聊天界面
+  2. 本地模型：转发给本机 Ollama（127.0.0.1:11434）
+  3. 云端模型：直连 DeepSeek 官方 API（模型名以 cloud: 开头时启用）
+  4. 两种通道都支持流式输出，并把结果统一成 Ollama 的 NDJSON 格式转发给浏览器
 
 安全说明：
-  - 只监听 127.0.0.1，局域网里的其它设备访问不到
-  - 不访问任何外网地址
+  - HTTP 服务只监听 127.0.0.1，局域网里的其它设备访问不到
+  - 只有显式选择 cloud: 开头的模型时才会访问外网
   - 不写数据库，聊天记录只存在浏览器本地
+  - API Key 从 CodexBridge 的配置里读取，不写进本文件
 """
 
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -31,6 +34,41 @@ PORT = int(os.environ.get("LOCALCHAT_PORT", "7860"))
 ROOT = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_MODEL = os.environ.get("LOCALCHAT_MODEL", "qwen3:4b-instruct-2507-q4_K_M")
 
+# ---------------- 云端通道（DeepSeek 官方 API） ----------------
+CLOUD_BASE = os.environ.get("CLOUD_BASE", "https://api.deepseek.com/v1")
+# 界面上能看到、能选的云端模型（id 必须和 DeepSeek 官方一致）
+CLOUD_MODELS = [
+    ("cloud:deepseek-flash", "deepseek-flash", "云端·快", 0),
+    ("cloud:deepseek-v4-pro", "deepseek-v4-pro", "云端·强", 0),
+]
+_KEY_CACHE = {"key": None, "at": 0}
+
+
+def _api_key():
+    """按优先级找 DeepSeek API key：环境变量 → CodexBridge 配置 → 本目录 .key 文件。"""
+    env = os.environ.get("DEEPSEEK_API_KEY", "").strip()
+    if env.startswith("sk-"):
+        return env
+    now = time.time()
+    if _KEY_CACHE["key"] and now - _KEY_CACHE["at"] < 300:
+        return _KEY_CACHE["key"]
+    candidates = [
+        r"C:\AI\Tools\CodexBridge\config.yaml",
+        os.path.join(ROOT, ".deepseek.key"),
+    ]
+    for path in candidates:
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            continue
+        m = re.search(r"sk-[A-Za-z0-9]{20,}", text)
+        if m:
+            _KEY_CACHE["key"] = m.group(0)
+            _KEY_CACHE["at"] = now
+            return m.group(0)
+    return None
+
 
 def ollama_get(path, timeout=10):
     req = urllib.request.Request(OLLAMA + path, method="GET")
@@ -39,8 +77,8 @@ def ollama_get(path, timeout=10):
 
 
 class Handler(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.0"          # 用连接关闭来界定响应长度，便于流式输出
-    server_version = "LocalChat/1.0"
+    protocol_version = "HTTP/1.0"          # 用关闭连接来界定响应长度，便于流式输出
+    server_version = "LocalChat/1.1"
 
     def log_message(self, fmt, *args):
         pass                                # 静音：不往控制台刷访问日志
@@ -68,6 +106,31 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _start_stream(self):
+        """开始一个流式响应（Ollama 的 NDJSON 形状，浏览器只认这一种）。"""
+        self.close_connection = True        # 关键：靠关闭连接来结束流式响应
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+
+    def _emit(self, content):
+        """按 Ollama 的形状推一个片段给浏览器。"""
+        line = json.dumps(
+            {"message": {"role": "assistant", "content": content}, "done": False},
+            ensure_ascii=False,
+        ).encode("utf-8") + b"\n"
+        self.wfile.write(line)
+        self.wfile.flush()
+
+    def _emit_done(self):
+        line = json.dumps({"message": {"role": "assistant", "content": ""}, "done": True},
+                          ensure_ascii=False).encode("utf-8") + b"\n"
+        self.wfile.write(line)
+        self.wfile.flush()
+
     # ---------- GET ----------
     def do_GET(self):
         # 只取路径部分，忽略 ?widget=1 之类的查询参数
@@ -76,16 +139,29 @@ class Handler(BaseHTTPRequestHandler):
             self._send_file("index.html", "text/html; charset=utf-8")
         elif path == "/api/tags":
             try:
-                self._send_json(200, json.loads(ollama_get("/api/tags")))
+                data = json.loads(ollama_get("/api/tags"))
             except Exception as e:
-                self._send_json(200, {"models": [], "error": str(e)})
+                data = {"models": [], "error": str(e)}
+            models = data.get("models") or []
+            # 把云端模型也塞进列表，界面上就能直接选
+            for name, _real, label, _size in CLOUD_MODELS:
+                models.append({
+                    "name": name,
+                    "model": name,
+                    "size": 0,
+                    "details": {"parameter_size": label, "family": "cloud"},
+                })
+            data["models"] = models
+            data["cloud_ready"] = bool(_api_key())
+            self._send_json(200, data)
         elif path == "/api/ps":
             try:
                 self._send_json(200, json.loads(ollama_get("/api/ps")))
             except Exception as e:
                 self._send_json(200, {"models": [], "error": str(e)})
         elif path == "/health":
-            self._send_json(200, {"ok": True, "ollama": OLLAMA})
+            self._send_json(200, {"ok": True, "ollama": OLLAMA,
+                                  "cloud": bool(_api_key()), "cloud_base": CLOUD_BASE})
         else:
             self._send_json(404, {"error": "not found"})
 
@@ -103,26 +179,64 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": "请求解析失败: %s" % e})
             return
 
-        payload.setdefault("model", DEFAULT_MODEL)
-        payload["stream"] = True
+        model = payload.get("model") or DEFAULT_MODEL
+        messages = self._inject_persona_memory(payload.get("messages") or [])
+        payload["messages"] = messages
 
-        # 注入人设与记忆：把 memory.system_prompt 作为第一条 system 消息
+        if str(model).startswith("cloud:"):
+            self._chat_cloud(payload, model, messages)
+        else:
+            self._chat_local(payload, model)
+
+    # ---------- 人设与记忆注入 ----------
+    def _inject_persona_memory(self, msgs):
+        """
+        人设放 system（内容永远不变 → Ollama 的前缀缓存能命中，不必每条消息都重算预填）；
+        记忆放最后一条用户消息前面（记忆按问题变化，放 system 里会让整段前缀失效，
+        实测会让每条消息多花 90 秒）。
+        """
         last_user = ""
         try:
             import memory as mem_mod
-            msgs = payload.get("messages") or []
-            if msgs:
-                for m in reversed(msgs):
-                    if m.get("role") == "user":
-                        last_user = m.get("content") or ""
+            if not msgs:
+                return msgs
+            for i in range(len(msgs) - 1, -1, -1):
+                if msgs[i].get("role") == "user":
+                    last_user = msgs[i].get("content") or ""
+                    break
+            persona = mem_mod.load_persona()
+            mem_ctx = mem_mod.build_context(last_user)
+            if persona:
+                msgs = [{"role": "system", "content": persona}] + \
+                    [m for m in msgs if m.get("role") != "system"]
+            if mem_ctx:
+                for i in range(len(msgs) - 1, -1, -1):
+                    if msgs[i].get("role") == "user":
+                        msgs[i] = dict(msgs[i])
+                        msgs[i]["content"] = (
+                            "【背景记忆，仅供参考，不要主动复述】\n" + mem_ctx +
+                            "\n\n" + (msgs[i].get("content") or "")
+                        )
                         break
-                persona = mem_mod.system_prompt(last_user)
-                if persona:
-                    msgs = [{"role": "system", "content": persona}] + \
-                        [m for m in msgs if m.get("role") != "system"]
-                    payload["messages"] = msgs
         except Exception as e:
             print("[记忆] 注入失败：%s" % e, flush=True)
+        return msgs
+
+    # ---------- 本地通道 ----------
+    def _chat_local(self, payload, model):
+        last_user = ""
+        for i in range(len(payload.get("messages") or []) - 1, -1, -1):
+            if payload["messages"][i].get("role") == "user":
+                last_user = payload["messages"][i].get("content") or ""
+                break
+
+        payload["model"] = model
+        payload.setdefault("keep_alive", "30m")   # 模型常驻 30 分钟，避免每次重新加载
+        # 固定 16 线程：默认线程数在本机会掉到 ~27 tok/s，显式指定后约 45 tok/s
+        opts = payload.setdefault("options", {})
+        if isinstance(opts, dict):
+            opts.setdefault("num_thread", 16)
+        payload["stream"] = True
 
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(
@@ -151,16 +265,9 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         # 原样转发 Ollama 的 NDJSON 流到浏览器
-        self.close_connection = True          # 关键：靠关闭连接来结束流式响应，浏览器才能正常收尾
-        self.send_response(200)
-        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Connection", "close")
-        self.send_header("X-Accel-Buffering", "no")
-        self.end_headers()
-
+        self._start_stream()
+        answer = []
         try:
-            answer = []
             while True:
                 line = resp.readline()
                 if not line:
@@ -183,14 +290,121 @@ class Handler(BaseHTTPRequestHandler):
                 resp.close()
             except Exception:
                 pass
-            # 结束后台抽取记忆（延迟，避免和用户下一次提问抢 CPU）
+            self._after_chat(last_user, "".join(answer).strip())
+
+    # ---------- 云端通道 ----------
+    def _chat_cloud(self, payload, model, messages):
+        key = _api_key()
+        if not key:
+            self._send_json(200, {"error": "没有找到 DeepSeek API Key，无法使用云端模型。"})
+            return
+
+        real = model
+        for name, real_id, _label, _size in CLOUD_MODELS:
+            if name == model:
+                real = real_id
+                break
+        if real.startswith("cloud:"):
+            real = real[len("cloud:"):]
+
+        body = {
+            "model": real,
+            "messages": messages,
+            "stream": True,
+            "temperature": float(payload.get("temperature", 0.75)),
+        }
+        if payload.get("max_tokens"):
+            body["max_tokens"] = payload["max_tokens"]
+
+        req = urllib.request.Request(
+            CLOUD_BASE.rstrip("/") + "/chat/completions",
+            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": "Bearer " + key,
+                "Accept": "text/event-stream",
+            },
+            method="POST",
+        )
+
+        try:
+            resp = urllib.request.urlopen(req, timeout=300)
+        except urllib.error.HTTPError as e:
+            detail = ""
             try:
-                import memory as mem_mod2
-                text = "".join(answer).strip()
-                if text and last_user:
-                    mem_mod2.extract_async(last_user, text, delay=3)
+                detail = e.read().decode("utf-8", "replace")[:500]
             except Exception:
                 pass
+            hint = ""
+            if e.code == 401:
+                hint = "（API Key 无效或已撤销）"
+            elif e.code == 402:
+                hint = "（账户余额不足）"
+            elif e.code == 429:
+                hint = "（请求过于频繁）"
+            self._send_json(200, {"error": "云端接口返回 HTTP %s%s：%s" % (e.code, hint, detail)})
+            return
+        except urllib.error.URLError as e:
+            self._send_json(200, {"error": "连不上云端接口（检查网络）：%s" % e})
+            return
+        except Exception as e:
+            self._send_json(200, {"error": str(e)})
+            return
+
+        # 把 OpenAI 的 SSE 流转成 Ollama 的 NDJSON 形状
+        self._start_stream()
+        answer = []
+        last_user = ""
+        for i in range(len(messages) - 1, -1, -1):
+            if messages[i].get("role") == "user":
+                last_user = messages[i].get("content") or ""
+                break
+        try:
+            while True:
+                raw = resp.readline()
+                if not raw:
+                    break
+                line = raw.decode("utf-8", "replace").strip()
+                if not line or not line.startswith("data:"):
+                    continue
+                chunk = line[5:].strip()
+                if chunk == "[DONE]":
+                    break
+                try:
+                    obj = json.loads(chunk)
+                except Exception:
+                    continue
+                for choice in obj.get("choices") or []:
+                    delta = choice.get("delta") or {}
+                    piece = delta.get("content") or ""
+                    if piece:
+                        answer.append(piece)
+                        self._emit(piece)
+            self._emit_done()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as e:
+            try:
+                self._emit("\n[连接中断] %s" % e)
+                self._emit_done()
+            except Exception:
+                pass
+        finally:
+            try:
+                resp.close()
+            except Exception:
+                pass
+            self._after_chat(last_user, "".join(answer).strip())
+
+    # ---------- 对话结束后的记忆抽取 ----------
+    def _after_chat(self, user_text, answer_text):
+        if not (user_text and answer_text):
+            return
+        try:
+            import memory as mem_mod
+            mem_mod.extract_async(user_text, answer_text, delay=3)
+        except Exception:
+            pass
 
 
 def ollama_alive():
@@ -249,6 +463,7 @@ def main():
     print("=" * 60)
     print(" 本地 AI 聊天已启动")
     print(" 地址： " + url)
+    print(" 云端通道：" + ("已就绪" if _api_key() else "未找到 API Key"))
     print(" 按 Ctrl+C 可以停止服务")
     print("=" * 60)
 

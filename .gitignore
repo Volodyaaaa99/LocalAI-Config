@@ -15,3 +15,7 @@ __pycache__/
 *.pyc
 .env
 *key*.txt
+
+# 个人内容：只留在本机与 U 盘备份，不进 GitHub
+LocalChat/persona.md
+LocalChat/memory/
