@@ -99,6 +99,7 @@ def bring_existing_to_front():
     """已经有一个窗口时，把它叫到前台，不开新的。"""
     hwnd = find_window_by_title(TITLE) or user32.FindWindowW(None, TITLE)
     if hwnd:
+        _trace("发现已有窗口，直接退出")
         user32.ShowWindow(hwnd, SW_RESTORE)
         user32.ShowWindow(hwnd, SW_SHOW)
         user32.SetForegroundWindow(hwnd)
@@ -113,9 +114,32 @@ class Api:
         self.window = None
         self.top = True
 
+    def log(self, msg):
+        """把页面发来的调试信息写进 widget.log，用于确认 JS 桥是否通。"""
+        try:
+            with open(os.path.join(HERE, "widget.log"), "a", encoding="utf-8") as f:
+                f.write(time.strftime("%H:%M:%S ") + str(msg) + "\n")
+        except Exception:
+            pass
+        return True
     def hide(self):
         if self.window:
             self.window.hide()
+
+    def minimize(self):
+        """最小化到任务栏（点任务栏图标可恢复）。"""
+        if not self.window:
+            return None
+        try:
+            self.window.minimize()
+            return True
+        except Exception:
+            # 个别 pywebview 版本没有 minimize，退化成 hide
+            try:
+                self.window.hide()
+                return False
+            except Exception:
+                return None
 
     def toggle_top(self):
         self.top = not self.top
@@ -150,14 +174,51 @@ def start_hotkey_listener(api):
     threading.Thread(target=run, daemon=True).start()
 
 
+def _trace(msg):
+    """把启动过程写进 widget.log，便于判断是哪一次启动、卡在哪一步。"""
+    try:
+        with open(os.path.join(HERE, "widget.log"), "a", encoding="utf-8") as f:
+            f.write(time.strftime("%H:%M:%S ") + "[py] " + str(msg) + "\n")
+    except Exception:
+        pass
+
+
+def _selftest(win):
+    """自检：用 JS 直接触发按钮，验证「按钮 → JS → Python」这条链路是通的。
+
+    只有设置环境变量 WIDGET_SELFTEST=1 时才运行，平时不影响使用。
+    """
+    time.sleep(8)
+    try:
+        _trace("自检：触发最小化按钮")
+        win.evaluate_js("document.getElementById('minBtn').click()")
+        time.sleep(2)
+        hwnd = find_window_by_title(TITLE)
+        try:
+            iconic = bool(user32.IsIconic(hwnd)) if hwnd else None
+        except Exception:
+            iconic = "无法读取"
+        _trace("自检：最小化后 IsIconic=" + str(iconic))
+        if hwnd:
+            user32.ShowWindow(hwnd, SW_RESTORE)
+        time.sleep(2)
+        _trace("自检：触发关闭按钮")
+        win.evaluate_js("document.getElementById('hideBtn').click()")
+    except Exception as e:
+        _trace("自检出错: " + repr(e))
+
+
 def main():
     import webview
+
+    _trace("进入 main()，进程 " + str(os.getpid()))
 
     # 只按「窗口标题」判断是否已经在运行。
     # 不能用 port_open(7860) 判断——那是服务端口，服务开着不代表窗口开着，
     # 旧逻辑会因此误报「窗口已经在运行」而直接退出，窗口永远不出现。
     hwnd = find_window_by_title(TITLE)
     if hwnd:
+        _trace("发现已有窗口，直接退出")
         user32.ShowWindow(hwnd, SW_RESTORE)
         user32.ShowWindow(hwnd, SW_SHOW)
         user32.SetForegroundWindow(hwnd)
@@ -200,7 +261,11 @@ def main():
 
     start_hotkey_listener(api)
     print(f"[启动] 悬浮窗已打开。热键 {HOTKEY_TEXT} 呼出/收起，Esc 收起。")
+    if os.environ.get("WIDGET_SELFTEST") == "1":
+        threading.Thread(target=_selftest, args=(api.window,), daemon=True).start()
+    _trace("准备 start()")
     webview.start(debug=False)
+    _trace("start() 返回，窗口已关闭")
 
     if server_proc is not None:
         try:

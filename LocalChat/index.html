@@ -118,11 +118,12 @@
 <body>
 
 <header>
-  <div class="winbar pywebview-drag-region">
-    <span class="logo">本地 AI 助手</span>
-    <span class="grow"></span>
+  <div class="winbar">
+    <span class="logo pywebview-drag-region">本地 AI 助手</span>
+    <span class="grow pywebview-drag-region"></span>
     <button id="pinBtn" title="置顶（点一下取消）">📌</button>
-    <button id="hideBtn" title="收起窗口（Ctrl+Alt+空格 可再呼出）">—</button>
+    <button id="minBtn" title="最小化到任务栏">─</button>
+    <button id="hideBtn" title="关闭悬浮窗（彻底退出；下次双击桌面图标再开）">✕</button>
   </div>
   <div class="tools">
     <span class="title">本地 AI 助手</span>
@@ -483,24 +484,35 @@ elFast.onchange = save;
 /* ---------- 悬浮窗模式 ---------- */
 const WIDGET = new URLSearchParams(location.search).get("widget") === "1";
 if(WIDGET) document.body.classList.add("widget");
+if(WIDGET) setTimeout(() => pyApi("log", "页面已加载"), 800);
 
 function pyApi(name, ...args){
-  try{
-    if(window.pywebview && window.pywebview.api && typeof window.pywebview.api[name] === "function"){
-      return window.pywebview.api[name](...args);
-    }
-  }catch(e){}
-  return Promise.resolve(null);
+  // 关键：pywebview 的 JS 桥是异步注入的，页面刚加载时可能还不存在。
+  // 这里最多等 6 秒，桥一出现就调用，避免按钮"点了没反应"。
+  return new Promise(resolve => {
+    let tries = 0;
+    const tick = () => {
+      try{
+        if(window.pywebview && window.pywebview.api && typeof window.pywebview.api[name] === "function"){
+          Promise.resolve(window.pywebview.api[name](...args)).then(resolve, () => resolve(null));
+          return;
+        }
+      }catch(e){}
+      if(tries++ < 40){ setTimeout(tick, 150); } else { resolve(null); }
+    };
+    tick();
+  });
 }
 
-$("hideBtn").onclick = () => pyApi("hide");
+$("hideBtn").onclick = () => { pyApi("log", "点击了关闭按钮"); pyApi("quit"); };
+$("minBtn").onclick = () => { pyApi("log", "点击了最小化"); pyApi("minimize"); };
 $("pinBtn").onclick = async () => {
   const on = await pyApi("toggle_top");
   $("pinBtn").style.opacity = (on === false) ? ".4" : "1";
   $("pinBtn").title = (on === false) ? "已取消置顶，点一下恢复" : "置顶（点一下取消）";
 };
 document.addEventListener("keydown", e => {
-  if(e.key === "Escape" && WIDGET) pyApi("hide");
+  if(e.key === "Escape" && WIDGET) pyApi("minimize");
 });
 
 // 悬浮窗：左上角标题（可在 ?widget=1&measure=1 时显示布局尺寸，便于排查）
