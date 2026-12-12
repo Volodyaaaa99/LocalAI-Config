@@ -508,9 +508,16 @@ $("hideBtn").onclick = () => { pyApi("log", "点击了关闭按钮"); pyApi("qui
 $("minBtn").onclick = () => { pyApi("log", "点击了最小化"); pyApi("minimize"); };
 $("pinBtn").onclick = async () => {
   const on = await pyApi("toggle_top");
-  $("pinBtn").style.opacity = (on === false) ? ".4" : "1";
-  $("pinBtn").title = (on === false) ? "已取消置顶，点一下恢复" : "置顶（点一下取消）";
+  setPinState(on !== false);
 };
+function setPinState(on){
+  const b = $("pinBtn");
+  b.style.opacity = on ? "1" : ".4";
+  b.title = on ? "始终置顶（点一下允许被覆盖）" : "可被其他窗口覆盖（点一下置顶）";
+  b.textContent = on ? "📌" : "📍";
+}
+// 启动时同步一次：上次关掉置顶的话，图标要显示成"未固定"
+if(WIDGET){ (async () => { try { setPinState((await pyApi("is_top")) !== false); } catch(e){} })(); }
 document.addEventListener("keydown", e => {
   if(e.key === "Escape" && WIDGET) pyApi("minimize");
 });

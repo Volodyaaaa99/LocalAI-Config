@@ -11,6 +11,7 @@
 """
 import ctypes
 import ctypes.wintypes as wt
+import json
 import os
 import socket
 import subprocess
@@ -32,6 +33,57 @@ MOD_CONTROL = 0x0002
 WM_HOTKEY = 0x0312
 SW_RESTORE = 9
 SW_SHOW = 5
+
+CFG_FILE = os.path.join(HERE, "widget_config.json")
+
+
+def load_on_top(default=True):
+    """读上次的选择：窗口是否始终置顶。文件损坏就当默认值。"""
+    try:
+        with open(CFG_FILE, "r", encoding="utf-8-sig") as f:
+            return bool(json.load(f).get("on_top", default))
+    except Exception:
+        return default
+
+
+def save_on_top(on_top):
+    try:
+        with open(CFG_FILE, "w", encoding="utf-8") as f:
+            json.dump({"on_top": bool(on_top)}, f, ensure_ascii=False)
+    except Exception:
+        pass
+
+
+def apply_topmost(on_top, title=TITLE):
+    """用 SetWindowPos 真正切换置顶。返回 True 表示设置成功。
+
+    注意：必须给 SetWindowPos 声明 argtypes，否则 ctypes 会按 32 位 int 传
+    窗口句柄，64 位下句柄被截断，函数返回 0、窗口纹丝不动（踩过这个坑）。"""
+    hwnd = find_window_by_title(title)
+    if not hwnd:
+        return False
+    u32 = ctypes.WinDLL("user32", use_last_error=True)
+    u32.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int,
+                                 ctypes.c_int, ctypes.c_int, wt.UINT]
+    u32.SetWindowPos.restype = wt.BOOL
+    HWND_TOPMOST, HWND_NOTOPMOST = wt.HWND(-1), wt.HWND(-2)
+    SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE = 0x0001, 0x0002, 0x0010
+    ok = u32.SetWindowPos(
+        hwnd,
+        HWND_TOPMOST if on_top else HWND_NOTOPMOST,
+        0, 0, 0, 0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+    )
+    return bool(ok)
+
+
+def is_topmost(title=TITLE):
+    """读窗口当前是否真的在最顶层（WS_EX_TOPMOST = 0x8）。"""
+    hwnd = find_window_by_title(title)
+    if not hwnd:
+        return None
+    ex = ctypes.WinDLL("user32").GetWindowLongW(wt.HWND(hwnd), -20)
+    return bool(ex & 0x8)
 
 
 def port_open(port, host="127.0.0.1", timeout=0.4):
@@ -95,6 +147,42 @@ def find_window_by_title(title):
     return hits[0] if hits else 0
 
 
+ICON_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hero_cat.ico")
+
+
+def set_window_icon(title, ico_path, tries=50):
+    """给无边框窗口换任务栏/Alt+Tab 图标。
+
+    pywebview 没有开放 icon 参数（Windows 后端），所以等窗口出现后
+    用 WM_SETICON 把 .ico 塞进去。找不到窗口就隔 150ms 再试，最多约 7 秒。"""
+    if not os.path.exists(ico_path):
+        _trace("图标文件不存在，跳过：" + ico_path)
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    u32 = ctypes.WinDLL("user32", use_last_error=True)
+    u32.LoadImageW.restype = wintypes.HANDLE
+    u32.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT,
+                               ctypes.c_int, ctypes.c_int, wintypes.UINT]
+    u32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    IMAGE_ICON, LR_LOADFROMFILE, WM_SETICON = 1, 0x10, 0x80   # 0x80 = WM_SETICON
+
+    for _ in range(tries):
+        hwnd = find_window_by_title(title)
+        if hwnd:
+            big = u32.LoadImageW(None, ico_path, IMAGE_ICON, 32, 32, LR_LOADFROMFILE)
+            small = u32.LoadImageW(None, ico_path, IMAGE_ICON, 16, 16, LR_LOADFROMFILE)
+            if big:
+                u32.SendMessageW(hwnd, WM_SETICON, 1, big)      # ICON_BIG
+            if small:
+                u32.SendMessageW(hwnd, WM_SETICON, 0, small)    # ICON_SMALL
+            _trace("已设置窗口图标")
+            return
+        time.sleep(0.15)
+    _trace("没找到窗口，图标未设置")
+
+
 def bring_existing_to_front():
     """已经有一个窗口时，把它叫到前台，不开新的。"""
     hwnd = find_window_by_title(TITLE) or user32.FindWindowW(None, TITLE)
@@ -112,7 +200,7 @@ class Api:
 
     def __init__(self):
         self.window = None
-        self.top = True
+        self.top = load_on_top()
 
     def log(self, msg):
         """把页面发来的调试信息写进 widget.log，用于确认 JS 桥是否通。"""
@@ -141,12 +229,20 @@ class Api:
             except Exception:
                 return None
 
+    def is_top(self):
+        return self.top
+
     def toggle_top(self):
+        """切换"始终置顶 / 允许被别的窗口盖住"。
+
+        pywebview 的 window.on_top 在 WinForms 后端上改 True 有效、改回 False
+        经常不生效（窗口还挂在 topmost 层）。所以真正的开关交给 SetWindowPos：
+        HWND_TOPMOST / HWND_NOTOPMOST 是系统层面唯一权威的做法。
+        选择会写进 widget_config.json，下次启动沿用。"""
         self.top = not self.top
-        try:
-            self.window.on_top = self.top
-        except Exception:
-            pass
+        apply_topmost(self.top)
+        save_on_top(self.top)
+        _trace("置顶切换为 " + str(self.top))
         return self.top
 
     def quit(self):
@@ -254,12 +350,13 @@ def main():
         min_size=(360, 480),
         frameless=True,
         easy_drag=False,
-        on_top=True,
+        on_top=api.top,
         resizable=True,
         background_color="#f6f7f9",
     )
 
     start_hotkey_listener(api)
+    threading.Thread(target=set_window_icon, args=(TITLE, ICON_FILE), daemon=True).start()
     print(f"[启动] 悬浮窗已打开。热键 {HOTKEY_TEXT} 呼出/收起，Esc 收起。")
     if os.environ.get("WIDGET_SELFTEST") == "1":
         threading.Thread(target=_selftest, args=(api.window,), daemon=True).start()
