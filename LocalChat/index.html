@@ -558,14 +558,14 @@ let lastToastTs = 0;
 
 /* 悬浮窗收起来的时候，消息改用右下角的小卡片提醒；
    等窗口重新出现，再把这条正式放进对话里，不会丢。 */
-async function windowHidden(){
-  // 用浏览器自己的可见性判断：WebView2 在最小化/收起时会把页面标成 hidden，
-  // 实测可靠；Win32 的 IsWindowVisible 对最小化窗口仍返回 true，反而误判。
+// 判断"窗口现在收起来了没有"：最终就用浏览器的 document.hidden。
+// 试过 WIN32 的 IsWindowVisible：窗口最小化时它照样返回 true，会把"收起来"误判成"还开着"。
+function windowHidden(){
   return !!document.hidden;
 }
 
 async function maybeToast(text, tag){
-  if(!(await windowHidden())) return false;
+  if(!windowHidden()) return false;
   if(!window.pywebview || !pywebview.api || !pywebview.api.notify) return false;
   pywebview.api.notify(String(text || "").slice(0, 120), tag || "");
   return true;
@@ -577,7 +577,7 @@ async function pollProactive(){
     const j = await r.json();
     const it = j.item;
     if(!it || it.ts === lastProactiveTs) return;
-    if(await windowHidden()){
+    if(windowHidden()){
       if(it.ts !== lastToastTs){
         lastToastTs = it.ts;
         await maybeToast(it.text, "主动");

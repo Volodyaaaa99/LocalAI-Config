@@ -212,24 +212,6 @@ class Api:
         except Exception:
             pass
         return True
-    def window_state(self):
-        """窗口现在是"看得见"还是"收起来了"。
-
-        为什么不让页面用 document.hidden 判断：pywebview 的 WinForms 后端在
-        最小化时不一定触发 visibilitychange，页面会以为自己还露在外面，
-        结果消息被默默塞进聊天框，弹窗不出来。所以问系统要答案。"""
-        try:
-            user32 = ctypes.windll.user32
-            hwnd = find_window_by_title(TITLE)
-            if not hwnd:
-                return {"visible": False, "iconic": True, "found": False}
-            visible = bool(user32.IsWindowVisible(wt.HWND(hwnd)))
-            iconic = bool(user32.IsIconic(wt.HWND(hwnd)))
-            return {"visible": visible, "iconic": iconic, "found": True}
-        except Exception as e:
-            _trace("window_state 失败: " + repr(e))
-            return {"visible": True, "iconic": False, "found": False}
-
     def hide(self):
         if self.window:
             self.window.hide()
