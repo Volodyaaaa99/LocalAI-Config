@@ -27,7 +27,7 @@ import urllib.error
 import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, parse_qs
 
 OLLAMA = os.environ.get("OLLAMA_BASE", "http://127.0.0.1:11434")
 PORT = int(os.environ.get("LOCALCHAT_PORT", "7860"))
@@ -165,12 +165,49 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/health":
             self._send_json(200, {"ok": True, "ollama": OLLAMA,
                                   "cloud": bool(_api_key()), "cloud_base": CLOUD_BASE})
+        elif path == "/activity/summary":
+            # 界面上「他最近在做什么」用
+            try:
+                q = parse_qs(urlsplit(self.path).query)
+                hours = float((q.get("hours") or ["24"])[0])
+                sys.path.insert(0, r"C:\AI\Tools\Peizong")
+                import activity as act_mod
+                conn = act_mod.connect()
+                data = act_mod.summary(conn, hours)
+                conn.close()
+                for s in data["segments"]:
+                    s.pop("_ts", None)
+                self._send_json(200, data)
+            except Exception as e:
+                self._send_json(200, {"segments": [], "top": [], "error": str(e)})
+        elif path == "/proactive/next":
+            # 悬浮窗轮询：裴纵主动说的话
+            try:
+                sys.path.insert(0, r"C:\AI\Tools\Peizong")
+                import proactive as pro
+                self._send_json(200, {"item": pro.pending()})
+            except Exception as e:
+                self._send_json(200, {"item": None, "error": str(e)})
         else:
             self._send_json(404, {"error": "not found"})
 
     # ---------- POST ----------
     def do_POST(self):
-        if urlsplit(self.path).path != "/chat":
+        path = urlsplit(self.path).path
+        if path == "/proactive/read":
+            # 标记已读，避免重复弹出
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8-sig") or "{}")
+                sys.path.insert(0, r"C:\AI\Tools\Peizong")
+                import proactive as pro
+                if body.get("path"):
+                    pro.mark_read(body["path"])
+                self._send_json(200, {"ok": True})
+            except Exception as e:
+                self._send_json(200, {"ok": False, "error": str(e)})
+            return
+        if path != "/chat":
             self._send_json(404, {"error": "not found"})
             return
 
@@ -209,6 +246,20 @@ class Handler(BaseHTTPRequestHandler):
                     break
             persona = mem_mod.load_persona()
             mem_ctx = mem_mod.build_context(last_user)
+            # 最近 12 小时的活动时间线：让裴纵真的"知道"你几点在干什么
+            act_ctx = ""
+            try:
+                sys.path.insert(0, r"C:\AI\Tools\Peizong")
+                import activity as act_mod
+                act_ctx = act_mod.brief(hours=12, max_lines=12, max_chars=900)
+                if act_ctx and not act_ctx.startswith("（"):
+                    act_ctx = "【你（裴纵）看到的时间线，最近12小时，仅供你理解他的状态，不要逐条念】\n" + act_ctx
+                else:
+                    act_ctx = ""
+            except Exception as e:
+                print("[活动] 读取失败：%s" % e, flush=True)
+                act_ctx = ""
+            mem_ctx = "\n\n".join(x for x in (mem_ctx, act_ctx) if x)
             if persona:
                 msgs = [{"role": "system", "content": persona}] + \
                     [m for m in msgs if m.get("role") != "system"]

@@ -50,6 +50,9 @@
   }
   .msg.user .who{background:#64748b}
   .msg.bot .who{background:var(--accent);overflow:hidden;padding:0;border-radius:50%}
+  /* 他主动说的一句：左边一条彩色竖线 + 浅底，和正常问答区分开 */
+  .msg.proactive .bubble{border-color:var(--accent);background:#f4f7ff;box-shadow:inset 3px 0 0 var(--accent)}
+  .msg.proactive .meta{color:var(--accent)}
   /* 裴纵的头像：圆角方块，撑满 who 的位置 */
   .msg.bot .who img{width:100%;height:100%;object-fit:cover;display:block;border-radius:inherit}
   .bubble{
@@ -538,6 +541,30 @@ if(WIDGET && new URLSearchParams(location.search).has("measure")){
 load();
 fetchModels();
 redraw();
+
+/* ---------- 裴纵主动说话 ----------
+   每 45 秒问一次服务端：有没有他主动想说的话；有就当成一条普通回复插进来。 */
+let lastProactiveTs = 0;
+async function pollProactive(){
+  if(document.hidden) return;
+  try{
+    const r = await fetch("/proactive/next");
+    const j = await r.json();
+    const it = j.item;
+    if(!it || it.ts === lastProactiveTs) return;
+    lastProactiveTs = it.ts;
+    elEmpty.style.display = "none";
+    const d = bubble("bot", it.text, "主动 · " + (it.time || ""));
+    d.classList.add("proactive");
+    fetch("/proactive/read", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({path: it.path})
+    }).catch(()=>{});
+  }catch(e){}
+}
+setTimeout(pollProactive, 4000);
+setInterval(pollProactive, 45000);
 
 /* ---------- 预览模式 ----------
    加 ?demo=1 会插入两条假消息，用来检查头像和气泡的样式，不影响正常使用 */
