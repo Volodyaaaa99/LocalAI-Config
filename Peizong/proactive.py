@@ -1,23 +1,24 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""
-裴纵 · 主动说话
+"""裴纵 · 主动说话（恋爱式）
 
-它不是定时弹广告，而是"看你一直在干活，过一会儿说一句"。
+不是定时弹广告，是按「正常谈恋爱的节奏」找话说：早上打个招呼、中午问吃没、
+傍晚问几点收工、睡前道一句，中间再有报备、分享、聊热点。
 
-规则（都可以改）：
-  · 你至少 10 分钟内动过键盘/鼠标，才算"在场"；
-  · 最近 2 小时累计活动 ≥ 25 分钟，才算"有事可聊"；
-  · 距上一条主动消息 ≥ 75 分钟；
-  · 23:30–07:30 不说话（免得吵你睡觉）；
-  · 同一句话不重复（最近 20 条做过相似度过滤）。
+规则（都在这一个文件里，改完重启即可）：
+  · 每个时间段有固定配额，一天最多说几次，见 SCENES；
+  · 任意两条主动消息至少隔 MIN_GAP_MINUTES 分钟；
+  · 00:30–07:00 完全安静；
+  · 她刚说过话（20 分钟内）不插嘴；
+  · 同一句话不重复（最近 20 条做相似度过滤）；
+  · 白天还要求「她确实在电脑前」——人不在就没必要对着空气说。
 
-消息写进 inbox/*.json，悬浮窗每 45 秒来取一次，取到就当作裴纵主动发的消息显示。
+消息写进 inbox/*.json，悬浮窗每 45 秒来取一次；窗口收起来时改用右下角弹窗。
 """
 import glob
 import json
 import os
-import random
+import re
 import time
 import urllib.request
 from datetime import datetime
@@ -25,14 +26,32 @@ from datetime import datetime
 BASE = os.path.dirname(os.path.abspath(__file__))
 INBOX = os.path.join(BASE, "inbox")
 STATE = os.path.join(BASE, "proactive_state.json")
-KEY_FILE = r"C:\AI\Tools\LocalChat\.deepseek.key"
 MEM_DIR = r"C:\AI\Tools\LocalChat"
+CHAT_TAIL = os.path.join(MEM_DIR, "chat_tail.json")
 
-MIN_IDLE_OK = 600          # 10 分钟内动过
-MIN_ACTIVE_MINUTES = 25    # 最近 2 小时至少活动这么久
-MIN_GAP_MINUTES = 75       # 两条主动消息的最小间隔
-QUIET_FROM, QUIET_TO = (23, 30), (7, 30)
+QUIET_FROM, QUIET_TO = (0, 30), (7, 0)     # 跨零点
+MIN_GAP_MINUTES = 45                        # 两条之间至少隔这么久
+MIN_IDLE_OK = 900                           # 15 分钟内有动过键盘鼠标
+SHE_TALKED_RECENTLY = 20                    # 她刚发过消息就不插嘴（分钟）
 CLOUD_MODEL = "deepseek-chat"
+
+# 场景表：名称 / 时间窗 / 每天最多几次 / 给模型的提示
+SCENES = [
+    {"key": "morning", "name": "早上招呼", "win": ((6, 40), (9, 40)), "cap": 1,
+     "hint": "刚起床或刚到单位。打个招呼，提一句天气/穿衣/早饭，别煽情，两三句就够。"},
+    {"key": "noon", "name": "午饭", "win": ((11, 20), (13, 40)), "cap": 1,
+     "hint": "中午。问一句吃没吃、吃了什么，可以顺带说自己这边吃了什么，别催。"},
+    {"key": "report", "name": "报备", "win": ((9, 40), (21, 30)), "cap": 2,
+     "hint": "说一件你自己今天的事（写代码/跑数据/改稿/组会/路上遇到的事），一件就够，带一句感受，最后可以不问什么。"},
+    {"key": "share", "name": "分享", "win": ((10, 30), (22, 0)), "cap": 2,
+     "hint": "分享一个具体的画面或小事（一只猫、一棵树、一顿饭、一句听到的话），要具体，不要空泛。"},
+    {"key": "hot", "name": "聊热点", "win": ((12, 0), (22, 30)), "cap": 1,
+     "hint": "聊一条你刚看到的新闻/研究/技术消息，说自己的看法，问她怎么看。不确定的就说不确定，别编细节。"},
+    {"key": "evening", "name": "傍晚", "win": ((17, 20), (19, 40)), "cap": 1,
+     "hint": "傍晚。问她几点收工、晚上吃什么，可以提一句自己刚下班或在路上。"},
+    {"key": "night", "name": "睡前", "win": ((21, 40), (23, 30)), "cap": 1,
+     "hint": "快睡了。一句关心就够，别拉着聊；可以说句明天叫她。"},
+]
 
 
 def _key():
@@ -40,7 +59,6 @@ def _key():
     env = os.environ.get("DEEPSEEK_API_KEY", "").strip()
     if env.startswith("sk-"):
         return env
-    import re
     for path in (r"C:\AI\Tools\CodexBridge\config.yaml",
                  os.path.join(MEM_DIR, ".deepseek.key")):
         try:
@@ -59,7 +77,7 @@ def _load_state():
         with open(STATE, "r", encoding="utf-8-sig") as f:
             return json.load(f)
     except Exception:
-        return {"last_ts": 0, "recent": []}
+        return {"last_ts": 0, "recent": [], "day": "", "counts": {}}
 
 
 def _save_state(st):
@@ -69,11 +87,26 @@ def _save_state(st):
 
 def _in_quiet_hours(now=None):
     now = now or datetime.now()
-    h, m = now.hour, now.minute
-    cur = h * 60 + m
+    cur = now.hour * 60 + now.minute
     a = QUIET_FROM[0] * 60 + QUIET_FROM[1]
     b = QUIET_TO[0] * 60 + QUIET_TO[1]
-    return cur >= a or cur < b     # 跨零点
+    return cur >= a or cur < b
+
+
+def _in_window(scene, now):
+    cur = now.hour * 60 + now.minute
+    (h1, m1), (h2, m2) = scene["win"]
+    return h1 * 60 + m1 <= cur <= h2 * 60 + m2
+
+
+def _today():
+    return datetime.now().strftime("%Y-%m-%d")
+
+
+def _scene_used(st, key):
+    if st.get("day") != _today():
+        return 0
+    return int(st.get("counts", {}).get(key, 0))
 
 
 def _persona():
@@ -94,11 +127,11 @@ def _facts():
         return ""
 
 
-def _activity(minutes=180):
+def _activity(hours=3):
     try:
         import activity as act
         conn = act.connect()
-        data = act.summary(conn, hours=minutes / 60.0)
+        data = act.summary(conn, hours=hours)
         conn.close()
         return data
     except Exception:
@@ -113,46 +146,73 @@ def _idle_seconds():
         return 0
 
 
-def _recent_chat(n=6):
-    """取最近几条对话，避免说的话跟刚才重复。"""
-    path = os.path.join(INBOX, "..", "chat_tail.json")
+def _recent_chat(n=8):
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(CHAT_TAIL, "r", encoding="utf-8") as f:
             rows = json.load(f)
         return rows[-n:]
     except Exception:
         return []
 
 
-def _already_said(text, recent):
-    """粗去重：前 8 个字相同就当作重复。"""
-    head = text[:8]
-    return any(head and head in r for r in recent)
+def _she_just_talked(minutes=SHE_TALKED_RECENTLY):
+    """她最近有没有说话——有就别插嘴。"""
+    rows = _recent_chat(4)
+    if not rows:
+        return False
+    last = rows[-1]
+    ts = last.get("ts") or 0
+    if not ts:
+        return False
+    return (time.time() - ts) < minutes * 60
 
 
 def _similar(a, b):
-    a, b = (a or "")[:8], (b or "")[:8]
-    return a == b
+    a, b = (a or "")[:10], (b or "")[:10]
+    return a == b or (a and a in b) or (b and b in a)
 
 
-def build_prompt(act, facts):
+def _already_said(text, recent):
+    return any(_similar(text, r) for r in (recent or []))
+
+
+def due_scene(st, now=None):
+    """挑此刻最该说话的场景；没有就到 None。"""
+    now = now or datetime.now()
+    ready = [s for s in SCENES
+             if _in_window(s, now) and _scene_used(st, s["key"]) < s["cap"]]
+    if not ready:
+        return None
+    # 窗口越窄（越"专属"）越优先，避免 morning 被通用场景挤掉
+    ready.sort(key=lambda s: (s["win"][1][0] * 60 + s["win"][1][1]) -
+                             (s["win"][0][0] * 60 + s["win"][0][1]))
+    return ready[0]
+
+
+def build_prompt(scene, act, facts, chat):
     lines = []
-    for s in act["segments"][-14:]:
+    for s in act["segments"][-12:]:
         lines.append("%s-%s %s（%d 分钟）" % (s["start"], s["end"], s["title"], s["minutes"]))
-    timeline = "\n".join(lines) or "（最近没有记录到明显活动）"
-    top = "、".join("%s %d分钟" % (k, v) for k, v in act.get("top", [])[:3] if k)
+    timeline = "\n".join(lines) or "（这会儿没记录到什么活动）"
     now = datetime.now()
     weekday = "一二三四五六日"[now.weekday()]
+    said = ""
+    if chat:
+        said = "\n你们刚才说过的话（别重复，也别硬接）：\n" + "\n".join(
+            "%s：%s" % ("她" if r.get("role") == "user" else "你", (r.get("content") or "")[:60])
+            for r in chat[-4:]) + "\n"
     return (
         "现在是 %s（星期%s）。\n" % (now.strftime("%Y-%m-%d %H:%M"), weekday) +
-        "你看到的时间线（最近 3 小时）：\n" + timeline + "\n" +
-        ("最花时间：" + top + "\n" if top else "") +
-        ("你记得关于他的事：" + facts + "\n" if facts else "") +
-        "\n现在请你主动说一句话。要求：\n"
-        "1) 1~2 句，像熟人发消息，不要客服腔，不要「有什么可以帮您」；\n"
-        "2) 可以顺着时间线提一句他正在做的事，或提醒他歇一会儿、喝水、别熬夜；提到几点必须和上面的「现在」一致；\n"
-        "3) 时间线里没有的事一律不许编，不要猜他在看什么内容；不要用列表、不要用表情符号；\n"
-        "4) 只输出这句话本身。"
+        "这条消息的类型：%s。\n" % scene["name"] +
+        "这一类该怎么发：%s\n" % scene["hint"] +
+        "你这一会儿看到她在电脑前做什么：\n" + timeline + "\n" +
+        ("你记得关于她的事：" + facts + "\n" if facts else "") +
+        said +
+        "\n要求：\n"
+        "1) 1~3 句，像微信发消息，不用客服腔，不用列表、不用表情符号、不写旁白；\n"
+        "2) 提到几点必须和上面的「现在」一致；时间线里没有的事不要编；\n"
+        "3) 不要每条都问“在干嘛”，不要连着追问，不要说教；\n"
+        "4) 只输出这条消息本身。"
     )
 
 
@@ -165,8 +225,8 @@ def ask_cloud(system, user):
         "messages": [{"role": "system", "content": system},
                      {"role": "user", "content": user}],
         "stream": False,
-        "temperature": 0.9,
-        "max_tokens": 120,
+        "temperature": 1.0,
+        "max_tokens": 140,
     }, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
         "https://api.deepseek.com/v1/chat/completions",
@@ -191,7 +251,7 @@ def ask_local(system, user):
                      {"role": "user", "content": user}],
         "stream": False,
         "think": False,
-        "options": {"num_ctx": 4096, "num_thread": 8, "temperature": 0.9},
+        "options": {"num_ctx": 4096, "num_thread": 8, "temperature": 1.0},
     }
     req = urllib.request.Request(
         "http://127.0.0.1:11434/api/chat",
@@ -200,7 +260,7 @@ def ask_local(system, user):
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=180) as r:
+        with urllib.request.urlopen(req, timeout=240) as r:
             data = json.loads(r.read().decode("utf-8"))
         return (data.get("message", {}).get("content") or "").strip()
     except Exception as e:
@@ -208,42 +268,53 @@ def ask_local(system, user):
         return ""
 
 
-def maybe_speak(force=False):
+def maybe_speak(force=False, scene_key=None):
     st = _load_state()
-    now = time.time()
-    if not force:
-        if _in_quiet_hours():
+    now_ts = time.time()
+    now = datetime.now()
+
+    if force:
+        scene = next((s for s in SCENES if s["key"] == scene_key), None) or SCENES[0]
+    else:
+        if _in_quiet_hours(now):
             return None
-        if now - st.get("last_ts", 0) < MIN_GAP_MINUTES * 60:
+        if now_ts - st.get("last_ts", 0) < MIN_GAP_MINUTES * 60:
+            return None
+        if _she_just_talked():
             return None
         if _idle_seconds() > MIN_IDLE_OK:
             return None
-        act = _activity(180)
-        if act.get("total_minutes", 0) < MIN_ACTIVE_MINUTES:
+        scene = due_scene(st, now)
+        if not scene:
             return None
-    else:
-        act = _activity(180)
 
+    act = _activity(180)
     persona = _persona()
     facts = _facts()
-    prompt = build_prompt(act, facts)
+    prompt = build_prompt(scene, act, facts, _recent_chat(6))
     text = ask_cloud(persona, prompt) or ask_local(persona, prompt)
     text = (text or "").strip().strip('"“”')
-    if len(text) < 4 or len(text) > 160:
+    text = re.sub(r"^[（(].*?[）)]\s*", "", text)
+    if len(text) < 4 or len(text) > 180:
         return None
     if _already_said(text, st.get("recent", [])):
         return None
 
     os.makedirs(INBOX, exist_ok=True)
-    item = {"ts": int(now), "text": text,
-            "time": datetime.now().strftime("%H:%M"), "read": False}
-    with open(os.path.join(INBOX, "msg-%d.json" % int(now)), "w", encoding="utf-8") as f:
+    item = {"ts": int(now_ts), "text": text, "scene": scene["key"],
+            "time": now.strftime("%H:%M"), "read": False}
+    with open(os.path.join(INBOX, "msg-%d.json" % int(now_ts)), "w", encoding="utf-8") as f:
         json.dump(item, f, ensure_ascii=False)
 
-    st["last_ts"] = now
+    if st.get("day") != _today():
+        st["day"] = _today()
+        st["counts"] = {}
+    st["counts"][scene["key"]] = st.get("counts", {}).get(scene["key"], 0) + 1
+    st["last_ts"] = now_ts
+    st["last_scene"] = scene["key"]
     st["recent"] = (st.get("recent", []) + [text])[-20:]
     _save_state(st)
-    print("[主动] %s → %s" % (item["time"], text), flush=True)
+    print("[%s] %s → %s" % (scene["name"], item["time"], text), flush=True)
     return item
 
 
@@ -275,20 +346,31 @@ def mark_read(path):
 
 
 def daemon():
-    print("主动说话已启动（每 10 分钟判断一次）", flush=True)
+    print("主动说话已启动（每 5 分钟看一次该不该说话）", flush=True)
     while True:
         try:
             maybe_speak()
         except Exception as e:
             print("[主动] 出错：%s" % e, flush=True)
-        time.sleep(600)
+        time.sleep(300)
 
 
 if __name__ == "__main__":
     import sys
     if "--test" in sys.argv:
-        item = maybe_speak(force=True)
-        print(item or "这次没生成（可能太短/太长/重复）")
+        idx = sys.argv.index("--test")
+        key = sys.argv[idx + 1] if len(sys.argv) > idx + 1 and not sys.argv[idx + 1].startswith("-") else None
+        item = maybe_speak(force=True, scene_key=key)
+        print(json.dumps(item, ensure_ascii=False) if item else "这次没生成（太短/太长/重复）")
+    elif "--plan" in sys.argv:
+        st = _load_state()
+        for s in SCENES:
+            print("%-6s %-8s %02d:%02d-%02d:%02d 今日 %d/%d %s" % (
+                s["key"], s["name"], s["win"][0][0], s["win"][0][1],
+                s["win"][1][0], s["win"][1][1],
+                _scene_used(st, s["key"]), s["cap"],
+                "← 现在可以" if _in_window(s, datetime.now())
+                and _scene_used(st, s["key"]) < s["cap"] else ""))
     elif "--pending" in sys.argv:
         print(json.dumps(pending(), ensure_ascii=False))
     else:

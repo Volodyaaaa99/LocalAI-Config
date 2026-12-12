@@ -454,9 +454,33 @@ class Handler(BaseHTTPRequestHandler):
     def _after_chat(self, user_text, answer_text):
         if not (user_text and answer_text):
             return
+        self._append_chat_tail(user_text, answer_text)
         try:
             import memory as mem_mod
             mem_mod.extract_async(user_text, answer_text, delay=3)
+        except Exception:
+            pass
+
+    def _append_chat_tail(self, user_text, answer_text):
+        """把最近几轮对话记到一个很小的文件里，给"主动说话"判断用：
+        她刚说完话就别插嘴，也能避免重复刚才的话题。
+        只留最近 20 条，不含任何系统提示或记忆内容。"""
+        import time as _t
+        path = os.path.join(HERE, "chat_tail.json")
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                rows = json.load(f)
+            if not isinstance(rows, list):
+                rows = []
+        except Exception:
+            rows = []
+        now = int(_t.time())
+        rows.append({"role": "user", "content": user_text[:300], "ts": now})
+        rows.append({"role": "assistant", "content": answer_text[:300], "ts": now})
+        rows = rows[-20:]
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(rows, f, ensure_ascii=False)
         except Exception:
             pass
 

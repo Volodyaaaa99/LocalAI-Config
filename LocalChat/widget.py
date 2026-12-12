@@ -212,9 +212,48 @@ class Api:
         except Exception:
             pass
         return True
+    def window_state(self):
+        """窗口现在是"看得见"还是"收起来了"。
+
+        为什么不让页面用 document.hidden 判断：pywebview 的 WinForms 后端在
+        最小化时不一定触发 visibilitychange，页面会以为自己还露在外面，
+        结果消息被默默塞进聊天框，弹窗不出来。所以问系统要答案。"""
+        try:
+            user32 = ctypes.windll.user32
+            hwnd = find_window_by_title(TITLE)
+            if not hwnd:
+                return {"visible": False, "iconic": True, "found": False}
+            visible = bool(user32.IsWindowVisible(wt.HWND(hwnd)))
+            iconic = bool(user32.IsIconic(wt.HWND(hwnd)))
+            return {"visible": visible, "iconic": iconic, "found": True}
+        except Exception as e:
+            _trace("window_state 失败: " + repr(e))
+            return {"visible": True, "iconic": False, "found": False}
+
     def hide(self):
         if self.window:
             self.window.hide()
+
+    def notify(self, text, subtitle=""):
+        """在屏幕右下角弹一条仿微信的桌面通知。
+
+        悬浮窗被收起（或最小化）时，页面会调用这里，让「他发来的消息」
+        仍然能跳出来。每个通知是一个独立的小进程，出问题也只影响那一条，
+        不会把悬浮窗本身拖垮。
+        """
+        try:
+            script = r"C:\AI\Tools\Peizong\toast.py"
+            if not os.path.exists(script):
+                return False
+            subprocess.Popen(
+                [sys.executable, script, str(text)[:200], str(subtitle)[:20]],
+                creationflags=0x08000000,   # CREATE_NO_WINDOW，避免闪黑框
+            )
+            _trace("已弹通知: " + str(text)[:24])
+            return True
+        except Exception as e:
+            _trace("notify 失败: " + repr(e))
+            return False
 
     def minimize(self):
         """最小化到任务栏（点任务栏图标可恢复）。"""

@@ -415,6 +415,7 @@ async function send(){
     }
     history.push({role:"assistant", content:acc});
     save();
+    if(acc) maybeToast(acc.replace(/[#*`>]/g, "").slice(0, 100), "回复").catch(()=>{});
 
   }catch(e){
     if(e.name === "AbortError"){
@@ -509,7 +510,15 @@ function pyApi(name, ...args){
   });
 }
 
-$("hideBtn").onclick = () => { pyApi("log", "点击了关闭按钮"); pyApi("quit"); };
+  // ✕ 只是收到后台（跟微信一样，窗口关了消息照样能弹）；
+  // 真要退出用 Ctrl+Q，或在任务管理器里结束 pythonw.exe。
+  $("hideBtn").onclick = () => { pyApi("log", "点击了关闭按钮（收起到后台）"); pyApi("hide"); };
+  document.addEventListener("keydown", e => {
+    if((e.ctrlKey || e.metaKey) && (e.key === "q" || e.key === "Q")){
+      e.preventDefault();
+      pyApi("quit");
+    }
+  });
 $("minBtn").onclick = () => { pyApi("log", "点击了最小化"); pyApi("minimize"); };
 $("pinBtn").onclick = async () => {
   const on = await pyApi("toggle_top");
@@ -545,13 +554,36 @@ redraw();
 /* ---------- 裴纵主动说话 ----------
    每 45 秒问一次服务端：有没有他主动想说的话；有就当成一条普通回复插进来。 */
 let lastProactiveTs = 0;
+let lastToastTs = 0;
+
+/* 悬浮窗收起来的时候，消息改用右下角的小卡片提醒；
+   等窗口重新出现，再把这条正式放进对话里，不会丢。 */
+async function windowHidden(){
+  // 用浏览器自己的可见性判断：WebView2 在最小化/收起时会把页面标成 hidden，
+  // 实测可靠；Win32 的 IsWindowVisible 对最小化窗口仍返回 true，反而误判。
+  return !!document.hidden;
+}
+
+async function maybeToast(text, tag){
+  if(!(await windowHidden())) return false;
+  if(!window.pywebview || !pywebview.api || !pywebview.api.notify) return false;
+  pywebview.api.notify(String(text || "").slice(0, 120), tag || "");
+  return true;
+}
+
 async function pollProactive(){
-  if(document.hidden) return;
   try{
     const r = await fetch("/proactive/next");
     const j = await r.json();
     const it = j.item;
     if(!it || it.ts === lastProactiveTs) return;
+    if(await windowHidden()){
+      if(it.ts !== lastToastTs){
+        lastToastTs = it.ts;
+        await maybeToast(it.text, "主动");
+      }
+      return;                 // 不标已读，等窗口出现再显示
+    }
     lastProactiveTs = it.ts;
     elEmpty.style.display = "none";
     const d = bubble("bot", it.text, "主动 · " + (it.time || ""));
