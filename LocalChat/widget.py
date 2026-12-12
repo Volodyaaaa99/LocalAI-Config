@@ -24,6 +24,7 @@ PORT = int(os.environ.get("LOCALCHAT_PORT", "7860"))
 URL = f"http://127.0.0.1:{PORT}/?widget=1"
 TITLE = "本地AI助手"
 HOTKEY_TEXT = "Ctrl+Alt+空格"
+HOTKEY_QUIT_TEXT = "Ctrl+Alt+Q"
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 user32.FindWindowW.restype = wt.HWND
@@ -33,6 +34,7 @@ MOD_CONTROL = 0x0002
 WM_HOTKEY = 0x0312
 SW_RESTORE = 9
 SW_SHOW = 5
+SW_HIDE = 0
 
 CFG_FILE = os.path.join(HERE, "widget_config.json")
 
@@ -246,24 +248,74 @@ class Api:
         return self.top
 
     def quit(self):
-        if self.window:
-            self.window.destroy()
+        """关闭悬浮窗，并且保证进程真的退出。
+
+        这里踩过一个坑：在 pywebview 的 js_api 回调线程里**直接**调用
+        window.destroy()，会和 WinForms 的消息循环抢锁——表现就是
+        「点了 ✕ 没反应」「要连点好几次才关得掉」，严重时窗口消失但
+        pythonw 进程赖在后台。
+
+        所以改成：先把 destroy 丢到独立线程里做，主回调立刻返回；
+        再过 2.5 秒如果进程还活着，就直接强制退出（先收掉自己起的服务进程）。
+        """
+        if not self.window:
+            return None
+
+        def _do():
+            # 先用系统接口把窗口藏起来：点 ✕ 立刻消失，不用等 destroy 走完。
+            # destroy 偶尔要等一两秒（WebView 收尾），不先藏的话用户会以为点空了。
+            try:
+                hwnd = find_window_by_title(TITLE)
+                if hwnd:
+                    user32.ShowWindow(hwnd, SW_HIDE)
+                    _trace("窗口已隐藏")
+            except Exception:
+                pass
+            time.sleep(0.05)
+            try:
+                self.window.destroy()
+                _trace("destroy() 已调用")
+            except Exception as e:
+                _trace("destroy() 失败: " + repr(e))
+            time.sleep(2.5)
+            _trace("关闭兜底：窗口没关干净，强制退出进程")
+            _cleanup_and_exit(0)
+
+        threading.Thread(target=_do, daemon=True).start()
+        return True
 
 
 def start_hotkey_listener(api):
-    """独立线程注册全局热键并跑消息循环。"""
+    """独立线程注册全局热键并跑消息循环。
+
+    为什么要有第二个热键：界面的 ✕ 要经过"页面 JS → pywebview 桥 → Python"
+    这条链，万一界面正忙着（长回答还在流式输出、WebView 卡住），点击要排队，
+    看起来就像"关不掉"。Ctrl+Alt+Q 直接在这个线程里触发退出，完全不依赖页面，
+    是最后的保险。"""
     def run():
         if not user32.RegisterHotKey(None, 1, MOD_CONTROL | MOD_ALT, 0x20):  # 0x20 = 空格
             print(f"[警告] 热键 {HOTKEY_TEXT} 注册失败（可能被别的程序占用）")
-            return
-        print(f"[就绪] 全局热键 {HOTKEY_TEXT} 已注册")
+        else:
+            print(f"[就绪] 全局热键 {HOTKEY_TEXT} 已注册")
+        if not user32.RegisterHotKey(None, 2, MOD_CONTROL | MOD_ALT, 0x51):   # 0x51 = Q
+            print(f"[警告] 热键 {HOTKEY_QUIT_TEXT} 注册失败")
+        else:
+            print(f"[就绪] 全局热键 {HOTKEY_QUIT_TEXT} 已注册（强制退出）")
+
         msg = wt.MSG()
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0):
             if msg.message == WM_HOTKEY:
+                if msg.wParam == 2:
+                    _trace("热键触发强制退出")
+                    try:
+                        api.quit()
+                    except Exception:
+                        _cleanup_and_exit(0)
+                    continue
                 try:
                     if api.window:
                         api.window.show()
-                        api.window.on_top = api.top
+                        apply_topmost(api.top)      # 用系统接口恢复置顶状态
                 except Exception as e:
                     print("[热键] 显示窗口失败:", e)
 
@@ -277,6 +329,22 @@ def _trace(msg):
             f.write(time.strftime("%H:%M:%S ") + "[py] " + str(msg) + "\n")
     except Exception:
         pass
+
+
+SERVER_PROC = None          # 由本进程拉起的 7860 服务；外部已在跑就是 None
+
+
+def _cleanup_and_exit(code=0):
+    """收掉自己拉起的服务进程，然后强制退出（不依赖 pywebview 的收尾）。"""
+    global SERVER_PROC
+    if SERVER_PROC is not None:
+        try:
+            SERVER_PROC.terminate()
+            _trace("已结束本地服务进程")
+        except Exception:
+            pass
+        SERVER_PROC = None
+    os._exit(code)
 
 
 def _selftest(win):
@@ -307,6 +375,8 @@ def _selftest(win):
 def main():
     import webview
 
+    global SERVER_PROC
+
     _trace("进入 main()，进程 " + str(os.getpid()))
 
     # 只按「窗口标题」判断是否已经在运行。
@@ -327,6 +397,7 @@ def main():
         print(f"[错误] {e}")
         input("按回车退出…")
         return
+    SERVER_PROC = server_proc
 
     api = Api()
 
@@ -363,12 +434,8 @@ def main():
     _trace("准备 start()")
     webview.start(debug=False)
     _trace("start() 返回，窗口已关闭")
-
-    if server_proc is not None:
-        try:
-            server_proc.terminate()
-        except Exception:
-            pass
+    # 走统一收尾：结束自己拉起的服务进程，再退出，避免 pythonw 残留
+    _cleanup_and_exit(0)
 
 
 if __name__ == "__main__":
