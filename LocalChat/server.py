@@ -137,6 +137,9 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path in ("/", "/index.html"):
             self._send_file("index.html", "text/html; charset=utf-8")
+        elif path == "/avatar.png":
+            # 裴纵的头像，界面里每条 AI 回复左边显示
+            self._send_file("avatar.png", "image/png")
         elif path == "/api/tags":
             try:
                 data = json.loads(ollama_get("/api/tags"))

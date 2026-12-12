@@ -1,5 +1,5 @@
 """
-本地 AI 助手 · 桌面悬浮窗
+裴纵 · 桌面悬浮窗
 
 做的事：
   1. 确保 7860 端口的聊天服务在跑（没跑就自己起一个）
@@ -22,7 +22,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = int(os.environ.get("LOCALCHAT_PORT", "7860"))
 URL = f"http://127.0.0.1:{PORT}/?widget=1"
-TITLE = "本地AI助手"
+TITLE = "裴纵"
 HOTKEY_TEXT = "Ctrl+Alt+空格"
 HOTKEY_QUIT_TEXT = "Ctrl+Alt+Q"
 

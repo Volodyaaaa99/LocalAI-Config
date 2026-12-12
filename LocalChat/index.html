@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>本地 AI 助手</title>
+<title>裴纵</title>
 <style>
   :root{
     --bg:#f6f7f9; --panel:#ffffff; --line:#e3e6ea; --text:#1c2024;
@@ -49,7 +49,9 @@
     justify-content:center;font-size:13px;font-weight:600;color:#fff;
   }
   .msg.user .who{background:#64748b}
-  .msg.bot .who{background:var(--accent)}
+  .msg.bot .who{background:var(--accent);overflow:hidden;padding:0;border-radius:50%}
+  /* 裴纵的头像：圆角方块，撑满 who 的位置 */
+  .msg.bot .who img{width:100%;height:100%;object-fit:cover;display:block;border-radius:inherit}
   .bubble{
     background:var(--bot);border:1px solid var(--line);border-radius:12px;
     padding:12px 15px;white-space:pre-wrap;word-break:break-word;
@@ -103,8 +105,8 @@
   body.widget #chat{padding:12px 10px 4px}
   body.widget .wrap{gap:10px;max-width:100%}
   body.widget .msg{gap:8px}
-  body.widget .msg .who{flex:0 0 26px;height:26px;font-size:11px;border-radius:7px}
-  body.widget .bubble{padding:9px 11px;font-size:14px;border-radius:10px;max-width:calc(100% - 34px);line-height:1.6}
+  body.widget .msg .who{flex:0 0 30px;height:30px;font-size:11px;border-radius:7px}
+  body.widget .bubble{padding:9px 11px;font-size:14px;border-radius:10px;max-width:calc(100% - 38px);line-height:1.6}
   body.widget footer{padding:8px 10px 10px}
   body.widget .chips{gap:6px;margin-bottom:6px;max-width:100%}
   body.widget .chips button{font-size:12px;padding:3px 9px}
@@ -119,14 +121,14 @@
 
 <header>
   <div class="winbar">
-    <span class="logo pywebview-drag-region">本地 AI 助手</span>
+    <span class="logo pywebview-drag-region">裴纵</span>
     <span class="grow pywebview-drag-region"></span>
     <button id="pinBtn" title="置顶（点一下取消）">📌</button>
     <button id="minBtn" title="最小化到任务栏">─</button>
     <button id="hideBtn" title="关闭悬浮窗（彻底退出；下次双击桌面图标再开）">✕</button>
   </div>
   <div class="tools">
-    <span class="title">本地 AI 助手</span>
+    <span class="title">裴纵</span>
     <select id="model" title="选择模型"></select>
     <label class="toggle" title="qwen3 系列先思考再回答，更准但明显更慢">
       <input type="checkbox" id="think"> 思考模式
@@ -143,7 +145,7 @@
 <main id="chat">
   <div class="wrap" id="list"></div>
   <div class="empty" id="empty">
-    <span id="emptyMain">在这里直接提问，回答完全由你电脑上的模型生成，不联网。</span><br>
+    <span id="emptyMain">在这里直接提问，回答由裴纵生成。</span><br>
     <span style="font-size:13px">Enter 发送，Shift+Enter 换行</span>
   </div>
 </main>
@@ -176,7 +178,7 @@ const elStatus = $("status"), elHint = $("hint");
 const STORE_KEY = "localchat.v1";
 
 // 系统提示：显著减少小模型“自言自语、自我纠错、把思考过程写进答案”的毛病
-const SYS_PROMPT = "你是中文学习助手。直接给出最终答案，不要展示思考、自我怀疑或纠错过程，不要重复题目。回答简洁准确，需要时分点。";
+const SYS_PROMPT = "你是裴纵。直接给出最终答案，不要展示思考、自我怀疑或纠错过程，不要重复题目。";
 
 let history = [];          // [{role,content}]
 let busy = false;
@@ -219,9 +221,9 @@ function render(text){
 function bubble(role, text, meta){
   const d = document.createElement("div");
   d.className = "msg " + (role === "user" ? "user" : "bot");
-  const who = role === "user" ? "我" : "AI";
+  const who = role === "user" ? "我" : "";
   d.innerHTML =
-    '<div class="who">' + who + '</div>' +
+    '<div class="who">' + (role === "user" ? who : '<img src="avatar.png" alt="裴纵">') + '</div>' +
     '<div><div class="bubble"></div><div class="meta"></div></div>';
   d.querySelector(".bubble").innerHTML = render(text);
   if(meta) d.querySelector(".meta").textContent = meta;
@@ -420,7 +422,7 @@ async function send(){
     }else{
       let msg = e.message || String(e);
       if(/Failed to fetch|NetworkError|Load failed|fetch failed/i.test(msg)){
-        msg = "连不上本地服务——那个黑色窗口大概被关掉了。请双击桌面「本地AI助手」重新启动，然后按 F5 刷新本页。";
+        msg = "连不上本地服务——那个黑色窗口大概被关掉了。请双击桌面「裴纵」重新启动，然后按 F5 刷新本页。";
       }
       bub.innerHTML = '<span class="err">' + esc(msg) + '</span>';
       meta.textContent = "";
@@ -536,6 +538,14 @@ if(WIDGET && new URLSearchParams(location.search).has("measure")){
 load();
 fetchModels();
 redraw();
+
+/* ---------- 预览模式 ----------
+   加 ?demo=1 会插入两条假消息，用来检查头像和气泡的样式，不影响正常使用 */
+if(new URLSearchParams(location.search).has("demo")){
+  elEmpty.style.display = "none";
+  bubble("user", "在吗");
+  bubble("bot", "在。说说看，今天想先处理哪件事？", "");
+}
 </script>
 </body>
 </html>
