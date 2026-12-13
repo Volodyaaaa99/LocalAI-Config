@@ -31,9 +31,16 @@ model_list:
       api_key: YOUR_DEEPSEEK_KEY_HERE
       drop_params: true
 
+  # Local Ollama model: works offline, slower but no internet needed.
+  - model_name: qwen-local
+    litellm_params:
+      model: ollama/qwen3:4b-instruct-2507-q4_K_M
+      api_base: http://127.0.0.1:11434
+      drop_params: true
+
 litellm_settings:
   drop_params: true
   telemetry: false
 
 general_settings:
-  master_key: sk-codex-local-bridge
+  master_key: YOUR_LOCAL_BRIDGE_KEY
