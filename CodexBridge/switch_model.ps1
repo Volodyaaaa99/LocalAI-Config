@@ -1,8 +1,8 @@
 ﻿# 切换 Codex 使用的模型，并重启 Codex 让设置生效。
 # 用法：powershell -ExecutionPolicy Bypass -File switch_model.ps1 -Model deepseek-v4-pro
 param(
+    # 不限制取值：以后桥里加了什么模型（比如 sf-DeepSeek-V3），这里直接就能切
     [Parameter(Mandatory = $true)]
-    [ValidateSet("deepseek-flash", "deepseek-v4-pro", "qwen-local")]
     [string]$Model
 )
 
