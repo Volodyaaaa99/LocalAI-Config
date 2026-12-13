@@ -4,19 +4,19 @@ model_list:
     litellm_params:
       model: openai/deepseek-flash
       api_base: https://api.deepseek.com/v1
-      api_key: YOUR_DEEPSEEK_KEY_HERE
+      api_key: YOUR_KEY_HERE
       drop_params: true
   - model_name: deepseek-v4-pro
     litellm_params:
       model: openai/deepseek-v4-pro
       api_base: https://api.deepseek.com/v1
-      api_key: YOUR_DEEPSEEK_KEY_HERE
+      api_key: YOUR_KEY_HERE
       drop_params: true
   - model_name: "*"
     litellm_params:
       model: openai/deepseek-flash
       api_base: https://api.deepseek.com/v1
-      api_key: YOUR_DEEPSEEK_KEY_HERE
+      api_key: YOUR_KEY_HERE
       drop_params: true
   - model_name: qwen-local
     litellm_params:
@@ -33,4 +33,4 @@ litellm_settings:
 # service_tier...). We forward them as-is and let LiteLLM drop what the target
 # model does not support, so the proxy stays transparent.
 general_settings:
-  master_key: YOUR_LOCAL_BRIDGE_KEY
+  master_key: YOUR_KEY_HERE

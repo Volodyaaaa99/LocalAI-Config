@@ -76,7 +76,7 @@ class App:
     def __init__(self, root):
         self.root = root
         root.title("设置密钥")
-        root.geometry("560x460")
+        root.geometry("560x600")
         root.resizable(False, False)
         root.attributes("-topmost", True)
 
@@ -115,6 +115,17 @@ class App:
             font=("Microsoft YaHei UI", 9), fg="#888")
         self.or_state.grid(row=5, column=0, sticky="w")
 
+        tk.Label(box, text="硅基流动密钥（可选，国内可直接用支付宝充，一个 key 通 Qwen/DeepSeek/GLM）",
+                 font=("Microsoft YaHei UI", 10), fg="#333").grid(
+            row=6, column=0, sticky="w", pady=(10, 2))
+        self.sf_var = tk.StringVar()
+        tk.Entry(box, textvariable=self.sf_var, show="*", width=48,
+                 font=("Consolas", 10)).grid(row=7, column=0, sticky="we", pady=(0, 4))
+        self.sf_state = tk.Label(
+            box, text="当前：" + mask(keys.get("siliconflow_api_key")) + "（留空表示不修改）",
+            font=("Microsoft YaHei UI", 9), fg="#888")
+        self.sf_state.grid(row=8, column=0, sticky="w")
+
         box.columnconfigure(0, weight=1)
 
         self.show_var = tk.BooleanVar(value=False)
@@ -150,19 +161,26 @@ class App:
         keys = load_keys()
         ds = self.ds_var.get().strip()
         orkey = self.or_var.get().strip()
+        sfkey = self.sf_var.get().strip()
         if ds:
             keys["deepseek_api_key"] = ds
         if orkey:
             keys["openrouter_api_key"] = orkey
-        if not keys.get("deepseek_api_key") and not keys.get("openrouter_api_key"):
+        if sfkey:
+            keys["siliconflow_api_key"] = sfkey
+        if not (keys.get("deepseek_api_key") or keys.get("openrouter_api_key")
+                or keys.get("siliconflow_api_key")):
             messagebox.showwarning("还没填", "至少要填一个密钥。")
             return
         save_keys(keys)
         self.ds_var.set("")
         self.or_var.set("")
+        self.sf_var.set("")
         self.ds_now = mask(keys.get("deepseek_api_key"))
         self.ds_state.config(text="当前：" + self.ds_now + "（留空表示不修改）")
         self.or_state.config(text="当前：" + mask(keys.get("openrouter_api_key")) +
+                             "（留空表示不修改）")
+        self.sf_state.config(text="当前：" + mask(keys.get("siliconflow_api_key")) +
                              "（留空表示不修改）")
         self.say("已保存，正在生成配置…")
         try:

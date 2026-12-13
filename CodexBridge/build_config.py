@@ -68,6 +68,22 @@ def build(keys):
                 )
             )
 
+    # 硅基流动（国内，支付宝充值，接口和 OpenAI 兼容）：一个 key 通 Qwen / DeepSeek / GLM 等
+    sf_key = (keys.get("siliconflow_api_key") or "").strip()
+    sf_models = [m for m in (keys.get("siliconflow_models") or []) if m]
+    if sf_key:
+        for m in sf_models:
+            parts.append(
+                "  - model_name: sf-{short}\n"
+                "    litellm_params:\n"
+                "      model: openai/{full}\n"
+                "      api_base: https://api.siliconflow.cn/v1\n"
+                "      api_key: {key}\n"
+                "      drop_params: true\n".format(
+                    short=m.split("/")[-1].lower(), full=m, key=sf_key
+                )
+            )
+
     parts.append(
         "\nlitellm_settings:\n"
         "  drop_params: true\n"
