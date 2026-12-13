@@ -190,12 +190,103 @@ def system_prompt(query=""):
     return base + "\n\n你可以参考下面的记忆回答问题，但不要主动复述这些条目。\n\n" + mem
 
 
+# ------------------------------------------------------------------ 对话归档
+# 2026-12-13：屏幕只显示最近 20 条，攒够 30 条就把最老的一批压成一条记忆存起来，
+# 然后从聊天记录里删掉。这样既不会忘事，也不会让 token 无限膨胀。
+SUMMARIES_FILE = os.path.join(MEM_DIR, "summaries.jsonl")
+SUMMARY_MIN_CHARS = 20
+SUMMARY_MAX_CHARS = 160
+
+
+def load_summaries(limit=200):
+    _ensure_dirs()
+    if not os.path.exists(SUMMARIES_FILE):
+        return []
+    out = []
+    with open(SUMMARIES_FILE, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                out.append(json.loads(line))
+            except Exception:
+                continue
+    return out[-limit:]
+
+
+def append_summary(text, count=0):
+    _ensure_dirs()
+    rec = {"ts": int(time.time()),
+           "time": time.strftime("%Y-%m-%d %H:%M"),
+           "count": count,
+           "text": text}
+    with open(SUMMARIES_FILE, "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    return rec
+
+
+def recent_summaries_text(n=6):
+    """给系统提示用的归档记忆：只取最近 n 条，控制 token。"""
+    rows = load_summaries(500)[-n:]
+    if not rows:
+        return ""
+    return "\n".join("- " + r.get("text", "") for r in rows)
+
+
+ARCHIVE_PROMPT = """下面是一段聊天记录的片段。请把它压缩成一条"记忆"，供以后回忆这段经历时参考。
+
+要求：
+- 用第三人称、过去的时态，一到两句话，不超过 {limit} 个字。
+- 只写真正有价值的信息：发生了什么、她说了什么重要的、决定了什么、她的状态或情绪。
+- 不要写"用户说""助手说"这类废话，不要逐句复述，不要编造。
+- 只输出这一条记忆本身，不要任何前缀、引号或解释。
+
+聊天记录：
+{chat}
+"""
+
+
+def summarize_chunk(messages, model=None, limit=SUMMARY_MAX_CHARS):
+    """把一批消息压成一条记忆文本；失败返回空串。"""
+    if not messages:
+        return ""
+    lines = []
+    for m in messages:
+        role = "她" if m.get("role") == "user" else "我"
+        txt = (m.get("content") or "").strip().replace("\n", " ")
+        if txt:
+            lines.append("%s：%s" % (role, txt[:300]))
+    chat = "\n".join(lines)
+    prompt = ARCHIVE_PROMPT.format(limit=limit, chat=chat)
+    payload = {
+        "model": model or MODEL,
+        "messages": [{"role": "user", "content": prompt}],
+        "stream": False,
+        "think": False,
+        "options": {"num_ctx": 8192, "num_thread": 16, "temperature": 0.4},
+    }
+    try:
+        data = _post_json("/api/chat", payload, timeout=180)
+        text = ((data.get("message") or {}).get("content") or "").strip()
+    except Exception as e:
+        print("[记忆归档] 失败：%s" % e, flush=True)
+        return ""
+    text = text.strip().strip('"“”').replace("\n", " ")
+    if len(text) < SUMMARY_MIN_CHARS:
+        return ""
+    if len(text) > limit + 40:
+        text = text[:limit] + "…"
+    return text
+
+
 def stats():
     facts = load_facts()
     events = all_events(100000)
     return {"persona_chars": len(load_persona()),
             "facts": len(facts),
-            "events": len(events)}
+            "events": len(events),
+            "summaries": len(load_summaries(100000))}
 
 
 # ------------------------------------------------------------------ 自动抽取

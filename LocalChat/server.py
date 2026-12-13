@@ -207,6 +207,24 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 self._send_json(200, {"ok": False, "error": str(e)})
             return
+        if path == "/archive":
+            # 把客户端攒够的一批消息压成一条记忆，成功后客户端会把它们从历史里删掉
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8-sig") or "{}")
+                msgs = body.get("messages") or []
+                import memory as mem_mod
+                text = mem_mod.summarize_chunk(msgs)
+                if not text:
+                    self._send_json(200, {"ok": False, "error": "总结失败"})
+                    return
+                rec = mem_mod.append_summary(text, count=len(msgs))
+                print("[归档] %d 条 → %s" % (len(msgs), text[:60]), flush=True)
+                self._send_json(200, {"ok": True, "summary": text, "count": len(msgs),
+                                      "time": rec.get("time")})
+            except Exception as e:
+                self._send_json(200, {"ok": False, "error": str(e)})
+            return
         if path != "/chat":
             self._send_json(404, {"error": "not found"})
             return
@@ -260,6 +278,14 @@ class Handler(BaseHTTPRequestHandler):
                 print("[活动] 读取失败：%s" % e, flush=True)
                 act_ctx = ""
             mem_ctx = "\n\n".join(x for x in (mem_ctx, act_ctx) if x)
+            # 归档记忆：每 30 条对话压成一条，这里只取最近 6 条，控制 token
+            try:
+                digs = mem_mod.recent_summaries_text(6)
+                if digs:
+                    mem_ctx = "\n\n".join(x for x in (
+                        mem_ctx, "【你还记得更早的事】\n" + digs) if x)
+            except Exception as e:
+                print("[记忆] 归档读取失败：%s" % e, flush=True)
             if persona:
                 msgs = [{"role": "system", "content": persona}] + \
                     [m for m in msgs if m.get("role") != "system"]

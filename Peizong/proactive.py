@@ -7,11 +7,9 @@
 
 规则（都在这一个文件里，改完重启即可）：
   · 每个时间段有固定配额，一天最多说几次，见 SCENES；
-  · 任意两条主动消息至少隔 MIN_GAP_MINUTES 分钟；
-  · 00:30–07:00 完全安静；
-  · 她刚说过话（20 分钟内）不插嘴；
-  · 同一句话不重复（最近 20 条做相似度过滤）；
-  · 白天还要求「她确实在电脑前」——人不在就没必要对着空气说。
+  · 唯一的硬性保护：同一句话不重复（最近 20 条做相似度过滤）。
+  · 其余（最小间隔、安静时段、她刚说过话、人在不在电脑前）按 2026-12-13 的要求全部去掉，
+    只靠每个场景每天的条数上限来收着，不再有"想说话被拦下"的情况。
 
 消息写进 inbox/*.json，悬浮窗每 45 秒来取一次；窗口收起来时改用右下角弹窗。
 """
@@ -29,10 +27,7 @@ STATE = os.path.join(BASE, "proactive_state.json")
 MEM_DIR = r"C:\AI\Tools\LocalChat"
 CHAT_TAIL = os.path.join(MEM_DIR, "chat_tail.json")
 
-QUIET_FROM, QUIET_TO = (0, 30), (7, 0)     # 跨零点
-MIN_GAP_MINUTES = 45                        # 两条之间至少隔这么久
-MIN_IDLE_OK = 900                           # 15 分钟内有动过键盘鼠标
-SHE_TALKED_RECENTLY = 20                    # 她刚发过消息就不插嘴（分钟）
+
 CLOUD_MODEL = "deepseek-chat"
 
 # 场景表：名称 / 时间窗 / 每天最多几次 / 给模型的提示
@@ -84,15 +79,6 @@ def _save_state(st):
     with open(STATE, "w", encoding="utf-8") as f:
         json.dump(st, f, ensure_ascii=False, indent=2)
 
-
-def _in_quiet_hours(now=None):
-    now = now or datetime.now()
-    cur = now.hour * 60 + now.minute
-    a = QUIET_FROM[0] * 60 + QUIET_FROM[1]
-    b = QUIET_TO[0] * 60 + QUIET_TO[1]
-    return cur >= a or cur < b
-
-
 def _in_window(scene, now):
     cur = now.hour * 60 + now.minute
     (h1, m1), (h2, m2) = scene["win"]
@@ -137,15 +123,6 @@ def _activity(hours=3):
     except Exception:
         return {"segments": [], "total_minutes": 0, "top": []}
 
-
-def _idle_seconds():
-    try:
-        import activity as act
-        return act.idle_seconds()
-    except Exception:
-        return 0
-
-
 def _recent_chat(n=8):
     try:
         with open(CHAT_TAIL, "r", encoding="utf-8") as f:
@@ -153,19 +130,6 @@ def _recent_chat(n=8):
         return rows[-n:]
     except Exception:
         return []
-
-
-def _she_just_talked(minutes=SHE_TALKED_RECENTLY):
-    """她最近有没有说话——有就别插嘴。"""
-    rows = _recent_chat(4)
-    if not rows:
-        return False
-    last = rows[-1]
-    ts = last.get("ts") or 0
-    if not ts:
-        return False
-    return (time.time() - ts) < minutes * 60
-
 
 def _similar(a, b):
     a, b = (a or "")[:10], (b or "")[:10]
@@ -276,14 +240,8 @@ def maybe_speak(force=False, scene_key=None):
     if force:
         scene = next((s for s in SCENES if s["key"] == scene_key), None) or SCENES[0]
     else:
-        if _in_quiet_hours(now):
-            return None
-        if now_ts - st.get("last_ts", 0) < MIN_GAP_MINUTES * 60:
-            return None
-        if _she_just_talked():
-            return None
-        if _idle_seconds() > MIN_IDLE_OK:
-            return None
+        # 2026-12-13：除了"不重复"，其余拦截条件全部去掉。
+        # 现在唯一的限制是每个场景每天的条数上限（见 SCENES 里的 cap）。
         scene = due_scene(st, now)
         if not scene:
             return None

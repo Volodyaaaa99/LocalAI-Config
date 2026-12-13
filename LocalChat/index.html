@@ -183,10 +183,18 @@ const STORE_KEY = "localchat.v1";
 // 系统提示：显著减少小模型“自言自语、自我纠错、把思考过程写进答案”的毛病
 const SYS_PROMPT = "你是裴纵。直接给出最终答案，不要展示思考、自我怀疑或纠错过程，不要重复题目。";
 
-let history = [];          // [{role,content}]
+let history = [];          // [{role,content}] 只保留"还没归档"的部分
 let busy = false;
 let controller = null;
 let loadedModels = [];
+
+/* 上下文策略（2026-12-13）：
+   · 屏幕上固定只显示最近 SHOW_KEEP 条；
+   · 每攒够 ARCHIVE_EVERY 条，就把最老的这一批交给服务端压成一条记忆，
+     然后从本地历史里删掉——既不丢事，也不让 token 越滚越大。 */
+const SHOW_KEEP = 20;
+const ARCHIVE_EVERY = 30;
+let archiving = false;
 
 /* ---------- 持久化 ---------- */
 function save(){
@@ -195,7 +203,7 @@ function save(){
       model: elModel.value,
       think: elThink.checked,
       fast: elFast.checked,
-      history: history.slice(-40)
+      history: history.slice(-(SHOW_KEEP + ARCHIVE_EVERY))
     }));
   }catch(e){}
 }
@@ -254,7 +262,44 @@ function redraw(){
   elList.innerHTML = "";
   if(!history.length){ elEmpty.style.display = "block"; return; }
   elEmpty.style.display = "none";
-  for(const m of history) bubble(m.role, m.content, "");
+  for(const m of history.slice(-SHOW_KEEP)) bubble(m.role, m.content, "");
+  setTimeout(maybeArchive, 1200);      // 上次没来得及归档的，开机补上
+}
+
+/* 攒够 30 条就归档：把最老的一批送去压成记忆，然后本地删掉。
+   失败就什么都不做，下一轮再试，绝不因此丢消息。 */
+async function maybeArchive(){
+  if(archiving) return;
+  if(history.length < SHOW_KEEP + ARCHIVE_EVERY) return;
+  const take = history.length - SHOW_KEEP;        // 多出来的部分全部归档
+  const chunk = history.slice(0, take);
+  archiving = true;
+  try{
+    const r = await fetch("/archive", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({messages: chunk})
+    });
+    const j = await r.json();
+    if(j && j.ok){
+      history = history.slice(take);              // 只删已经存过的
+      save();
+      redraw();
+      addSysHint("（已记下这 " + take + " 条）");
+    }
+  }catch(e){
+  }finally{
+    archiving = false;
+  }
+}
+
+function addSysHint(text){
+  const d = document.createElement("div");
+  d.className = "syshint";
+  d.textContent = text;
+  elList.appendChild(d);
+  const list = elList.querySelectorAll(".syshint");
+  for(let i=0; i<list.length-3; i++) list[i].remove();
 }
 
 /* ---------- 模型 ---------- */
@@ -416,6 +461,7 @@ async function send(){
     history.push({role:"assistant", content:acc});
     save();
     if(acc) maybeToast(acc.replace(/[#*`>]/g, "").slice(0, 100), "回复").catch(()=>{});
+    maybeArchive();
 
   }catch(e){
     if(e.name === "AbortError"){
