@@ -99,7 +99,9 @@ def build(keys):
 
 
 def main():
-    with open(KEYS_FILE, "r", encoding="utf-8") as f:
+    # utf-8-sig：PowerShell 的 Set-Content -Encoding UTF8 会写 BOM，
+    # 用 utf-8 读会直接抛 "Unexpected UTF-8 BOM"，这里容错一下
+    with open(KEYS_FILE, "r", encoding="utf-8-sig") as f:
         keys = json.load(f)
     text = build(keys)
     # LiteLLM reads this file with the system code page, so keep it pure ASCII.
